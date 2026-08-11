@@ -326,25 +326,36 @@ from typing import Dict, List, Tuple
 class CalibrationProfile:
     finger_dynamic_weights: Dict[int, Dict[int, float]] = field(
         default_factory=lambda: {
-            1: {0: 1.9, 1: 1.8, 2: 1.2, 3: 1.0, 4: 1.0},  # Left hand
+            1: {0: 1.9, 1: 1.6, 2: 1.2, 3: 1.0, 4: 1.0},  # Left hand
             0: {0: 2.2, 1: 1.8, 2: 1.2, 3: 1.0, 4: 1.0},  # Right hand
         }
     )
-    base_cost_multiplier: float = 40.0  # (20 * 2)
-    base_overhead: float = 5.0
+    base_cost_multiplier: float = 20.0  # (Static寄与率半減: 元40.0)
+    base_overhead: float = 5.0  # (Static寄与率半減: 元5.0)
     ligature_penalty_factor: float = 0
     tendon_threshold: float = 0.5
     flexion_penalty: float = 8.0
-    hand_split_multiplier: float = 2.0
-    sfb_base_penalty: float = 30  # 15.0
-    sfb_dist_multiplier: float = 50  # 25.0
+    hand_split_multiplier: float = 4.0  # (HandSplit寄与率2倍: 元2.0)
+    sfb_base_penalty: float = 30.0  # 元30.0
+    sfb_dist_multiplier: float = 100.0  # (SFB寄与度2倍: 元50.0)
+    sfs_multiplier: float = 0.35  # (SFS寄与度: 現在の0.7から50%へ半減 = 0.35)
     scissor_penalty: float = 24.0  # 12.0 * 2
     row_jump_penalty: float = 30.0  # 15.0 * 2
     redirect_multiplier: float = 0.1
     redirect_max_clamp: float = 15.0
-    roll_inward_base: float = 15.0
-    roll_outward_base: float = 10.0
+    roll_inward_base: float = 10.0
+    roll_outward_base: float = 7.0
     roll_dist_decay: float = 2.0
+    roll_pair_weights: Dict[Tuple[int, int], float] = field(
+        default_factory=lambda: {
+            (2, 3): 1.4,  # 中指・人差し指 (最も容易・滑らか)
+            (1, 3): 1.1,  # 薬指・人差し指 (飛びロール)
+            (1, 2): 1.0,  # 薬指・中指 (標準)
+            (0, 3): 0.9,  # 小指・人差し指 (2本飛びロール)
+            (0, 2): 0.8,  # 小指・中指 (1本飛びロール)
+            (0, 1): 0.7,  # 小指・薬指 (腱干渉により器用さが低い)
+        }
+    )
     fatigue_curve: List[float] = field(
         default_factory=lambda: [1.0, 1.01, 1.025, 1.05, 1.09]
     )
@@ -361,6 +372,130 @@ def get_profile(name: str) -> CalibrationProfile:
     if name == "gaming":
         pass  # Add overrides in future
     return profile
+
+
+def calculate_move_cost(
+    prev_state: Tuple[float, float, int, int],
+    curr_state: Tuple[float, float, int, int],
+    phys_coords_prev: Optional[Tuple[float, float]] = None,
+    phys_coords_curr: Optional[Tuple[float, float]] = None,
+    cmc_coords: Optional[Tuple[float, float]] = None,
+) -> Tuple[float, dict]:
+    """
+    生体力学的な関節角度ベースの Move（移動コスト）モデル計算関数。
+
+    入力:
+        prev_state: (X_grid_prev, Y_grid_prev, Finger_prev, Hand_prev)
+        curr_state: (X_grid_curr, Y_grid_curr, Finger_curr, Hand_curr)
+        phys_coords_prev: オプション (x, y) 物理座標（親指極座標用）
+        phys_coords_curr: オプション (x, y) 物理座標（親指極座標用）
+        cmc_coords: オプション (x, y) CMC関節座標（親指極座標用）
+
+    出力:
+        (C_move, C_angle_breakdown)
+        C_angle_breakdown = {
+            'flex': float,
+            'extend': float,
+            'abduction': float,
+            'adduction': float,
+            'vertical': float,
+        }
+    """
+    x_grid_prev, y_grid_prev, finger_prev, hand_prev = prev_state
+    x_grid_curr, y_grid_curr, finger_curr, hand_curr = curr_state
+
+    empty_breakdown = {
+        "flex": 0.0,
+        "extend": 0.0,
+        "abduction": 0.0,
+        "adduction": 0.0,
+        "vertical": 0.0,
+    }
+
+    # 同一キー連続打鍵（かつ同指・同手）の場合
+    if (
+        x_grid_prev == x_grid_curr
+        and y_grid_prev == y_grid_curr
+        and finger_prev == finger_curr
+        and hand_prev == hand_curr
+    ):
+        return 0.0, empty_breakdown
+
+    # 親指 (Finger 4) のフォールバック
+    if finger_curr == 4:
+        if (
+            phys_coords_prev is not None
+            and phys_coords_curr is not None
+            and cmc_coords is not None
+        ):
+            x1, y1 = phys_coords_prev
+            x2, y2 = phys_coords_curr
+            cmc_x, cmc_y = cmc_coords
+            r1 = math.sqrt((x1 - cmc_x) ** 2 + (y1 - cmc_y) ** 2)
+            th1 = math.atan2(y1 - cmc_y, x1 - cmc_x)
+            r2 = math.sqrt((x2 - cmc_x) ** 2 + (y2 - cmc_y) ** 2)
+            th2 = math.atan2(y2 - cmc_y, x2 - cmc_x)
+            dr = abs(r2 - r1)
+            dth = abs(th2 - th1)
+            c_thumb = (30.0 * dr + 10.0 * dth) * 40.0
+        else:
+            dx = x_grid_curr - x_grid_prev
+            dy = y_grid_curr - y_grid_prev
+            dr = math.sqrt(dx**2 + dy**2)
+            c_thumb = (30.0 * dr) * 40.0
+        return c_thumb, empty_breakdown
+
+    # 指ごとのニュートラル位置 Y_neutral
+    y_neutral = {0: 0.85, 1: 1.10, 2: 1.20, 3: 1.00}
+
+    # 生体力学特性係数
+    k_flex = {0: 1.8, 1: 1.4, 2: 1.3, 3: 1.0}
+    k_extend = {0: 1.8, 1: 1.0, 2: 1.0, 3: 1.4}
+    k_abduction = {0: 2.0, 1: 1.8, 2: 1.4, 3: 1.0}
+    k_adduction = {0: 1.2, 1: 1.0, 2: 0.9, 3: 0.8}
+    k_vertical = {0: 1.0, 1: 1.0, 2: 1.0, 3: 1.0}
+
+    # 筋力ウェイト (1: 左手, 0: 右手)
+    w_strength = {
+        1: {0: 1.90, 1: 1.60, 2: 1.20, 3: 1.10},  # 左手
+        0: {0: 2.20, 1: 1.80, 2: 1.20, 3: 1.10},  # 右手
+    }
+
+    f = finger_curr if finger_curr in [0, 1, 2, 3] else 3
+
+    # Y方向（屈曲、伸展、垂直）
+    dtheta_flex = max(0.0, y_grid_curr - y_neutral[f])
+    dtheta_extend = max(0.0, y_neutral[f] - y_grid_curr)
+    dtheta_vertical = abs(y_grid_curr - y_grid_prev)
+
+    # X方向（外転、内転）: 左手 (hand_curr == 1) は x_sign = +1, 右手 (hand_curr == 0) は x_sign = -1
+    x_sign = 1.0 if hand_curr == 1 else -1.0
+    dx = x_grid_curr - x_grid_prev
+    dtheta_abduction = max(0.0, x_sign * dx)
+    dtheta_adduction = max(0.0, -x_sign * dx)
+
+    breakdown = {
+        "flex": k_flex[f] * dtheta_flex,
+        "extend": k_extend[f] * dtheta_extend,
+        "abduction": k_abduction[f] * dtheta_abduction,
+        "adduction": k_adduction[f] * dtheta_adduction,
+        "vertical": k_vertical[f] * dtheta_vertical,
+    }
+
+    c_angle = sum(breakdown.values())
+
+    # 弱めた距離成分 D_approx
+    dy = y_grid_curr - y_grid_prev
+    d_approx = math.sqrt((1.3 * dx) ** 2 + dy**2)
+
+    # Move寄与率 計40倍 (alpha: 8.0 -> 16.0, beta: 24.0 -> 48.0)
+    alpha = 16.0
+    beta = 48.0
+    c_move = w_strength.get(hand_curr, w_strength[0])[f] * (
+        alpha * d_approx + beta * c_angle
+    )
+
+    return c_move, breakdown
 
 
 class TypingCostCalculator:
@@ -586,25 +721,13 @@ class TypingCostCalculator:
 
     def _generate_calculated_matrix(self) -> dict:
         """
-        座標(距離)と生体力学ペナルティに基づく動的マトリクス生成
+        座標(距離)と関節角度に基づく動的マトリクス生成
         """
         calculated_matrix = {}
 
         # 1. 左右独立の指筋力ウェイト (W_strength[Hand][f])
         # Hand (0: 右手, 1: 左手)
-        finger_weights = {
-            1: {0: 1.90, 1: 1.80, 2: 1.20, 3: 1.00, 4: 1.00},  # 左手
-            0: {0: 2.20, 1: 1.80, 2: 1.20, 3: 1.00, 4: 1.00},  # 右手
-        }
-
-        # 2. 指×段(Row)ごとのペナルティマトリクス (y=1がホーム段)
-        row_penalties_by_finger = {
-            3: {0: 1.20, 1: 1.00, 2: 1.10},  # 人差し指
-            2: {0: 1.05, 1: 1.00, 2: 1.20},  # 中指
-            1: {0: 1.60, 1: 1.00, 2: 1.80},  # 薬指
-            0: {0: 2.20, 1: 1.00, 2: 2.60},  # 小指
-            4: {0: 1.20, 1: 1.00, 2: 1.50},  # 親指
-        }
+        finger_weights = self.profile.finger_dynamic_weights
 
         base_cost_multiplier = self.profile.base_cost_multiplier
         base_overhead = self.profile.base_overhead
@@ -621,6 +744,9 @@ class TypingCostCalculator:
                 target_hand = self.base_to_hand_map[to_key]
                 target_finger = self.base_to_finger_map[to_key]
 
+                from_hand = self.base_to_hand_map.get(from_key, target_hand)
+                from_finger = self.base_to_finger_map.get(from_key, target_finger)
+
                 x1, y1 = self.key_coords[from_key]
                 x2, y2 = self.key_coords[to_key]
 
@@ -628,62 +754,28 @@ class TypingCostCalculator:
                 x_grid = COL_MAP.get(to_key, x2)
                 y_grid = ROW_MAP.get(to_key, y2)
 
+                x_grid_from = COL_MAP.get(from_key, x1)
+                y_grid_from = ROW_MAP.get(from_key, y1)
+
                 # ==========================================
                 # A. 静的コスト (Static Cost)
                 # ==========================================
-                target_row = int(y_grid) if int(y_grid) in [0, 1, 2] else 1
                 strength_w = finger_weights[target_hand][target_finger]
                 static_cost = strength_w * base_cost_multiplier + base_overhead
 
                 # ==========================================
-                # B. 物理移動コスト (C_move)
+                # B. 移動コスト (C_move: 関節角度モデル)
                 # ==========================================
-                if from_key == to_key:
-                    dynamic_cost = 0.0
-                else:
-                    if target_finger == 4:
-                        cmc_x, cmc_y = self.cmc_coords[target_hand]
-                        r1 = math.sqrt((x1 - cmc_x) ** 2 + (y1 - cmc_y) ** 2)
-                        th1 = math.atan2(y1 - cmc_y, x1 - cmc_x)
-                        r2 = math.sqrt((x2 - cmc_x) ** 2 + (y2 - cmc_y) ** 2)
-                        th2 = math.atan2(y2 - cmc_y, x2 - cmc_x)
-                        dr = abs(r2 - r1)
-                        dth = abs(th2 - th1)
-                        dynamic_cost = (
-                            self.thumb_polar_weights["r"] * dr
-                            + self.thumb_polar_weights["theta"] * dth
-                        ) * strength_w
-                    else:
-                        dx = x2 - x1
-                        dy = y2 - y1
-                        y_grid_from = ROW_MAP.get(from_key, 1)
-                        z1 = self.z_offset.get(y_grid_from, 0.0)
-                        z2 = self.z_offset.get(y_grid, 0.0)
-                        dz = z2 - z1
-                        w_z = 2.5 if dz > 0 else 1.0
-                        d = math.sqrt((dx * 1.5) ** 2 + dy**2 + (dz * w_z) ** 2)
+                prev_st = (x_grid_from, y_grid_from, from_finger, from_hand)
+                curr_st = (x_grid, y_grid, target_finger, target_hand)
 
-                        row_penalty = row_penalties_by_finger.get(
-                            target_finger, row_penalties_by_finger[3]
-                        ).get(target_row, 1.0)
-
-                        lat_penalty = 1.0
-                        if target_finger == 3 and x_grid in [4, 5]:
-                            lat_penalty = (
-                                1.50
-                                if target_row == 0
-                                else (1.20 if target_row == 1 else 1.40)
-                            )
-                        elif target_finger == 0 and (x_grid < 0 or x_grid > 9):
-                            lat_penalty = 1.40
-
-                        p_row_lat = row_penalty * lat_penalty
-                        k = 0.5
-                        w_eff = 1.0 / (1.0 + k * d)
-                        fitts_id = math.log2(1.0 + (d * p_row_lat) / w_eff)
-                        dynamic_cost = (
-                            fitts_id * strength_w * base_cost_multiplier * 2.0
-                        )
+                dynamic_cost, _ = calculate_move_cost(
+                    prev_st,
+                    curr_st,
+                    phys_coords_prev=(x1, y1),
+                    phys_coords_curr=(x2, y2),
+                    cmc_coords=self.cmc_coords[target_hand],
+                )
 
                 # 最終コストは 静的コスト + 動的コスト (tupleで返す)
                 cost_list.append((int(static_cost), int(dynamic_cost)))
@@ -1027,8 +1119,12 @@ class TypingCostCalculator:
                                                 > neutral_dist_from_com + 1.2
                                             ):
                                                 w_dyn = max(
-                                                    self.profile.finger_dynamic_weights[cand_hand][cand_finger],
-                                                    self.profile.finger_dynamic_weights[cand_hand][other_f],
+                                                    self.profile.finger_dynamic_weights[
+                                                        cand_hand
+                                                    ][cand_finger],
+                                                    self.profile.finger_dynamic_weights[
+                                                        cand_hand
+                                                    ][other_f],
                                                 )
                                                 p_hand_split += (
                                                     (
@@ -1089,16 +1185,22 @@ class TypingCostCalculator:
                                             dx = (c1[0] - c2[0]) * 1.5
                                             dy = c1[1] - c2[1]
                                             dist_sfs = (dx * dx + dy * dy) ** 0.5
-                                        w_dyn = self.profile.finger_dynamic_weights[cand_hand][cand_finger]
+                                        w_dyn = self.profile.finger_dynamic_weights[
+                                            cand_hand
+                                        ][cand_finger]
                                         p_sfs_base = (
                                             self.profile.sfb_base_penalty
                                             + self.profile.sfb_dist_multiplier
                                             * (dist_sfs**1.5)
                                         ) * w_dyn
-                                        p_sfs += p_sfs_base * decay
+                                        p_sfs += (
+                                            p_sfs_base
+                                            * decay
+                                            * self.profile.sfs_multiplier
+                                        )
                                         if self.verbose:
                                             step_logs.append(
-                                                f"  -> SFS Penalty (+{p_sfs_base * decay}, diff={diff})"
+                                                f"  -> SFS Penalty (+{p_sfs_base * decay * self.profile.sfs_multiplier}, diff={diff})"
                                             )
 
                                     # LSS (Lateral Stretch Skipgram)
@@ -1122,8 +1224,12 @@ class TypingCostCalculator:
                                             ][cand_finger][prev_finger]
                                             if dist > neutral_dist + 1.2:
                                                 w_dyn = max(
-                                                    self.profile.finger_dynamic_weights[cand_hand][cand_finger],
-                                                    self.profile.finger_dynamic_weights[cand_hand][prev_finger],
+                                                    self.profile.finger_dynamic_weights[
+                                                        cand_hand
+                                                    ][cand_finger],
+                                                    self.profile.finger_dynamic_weights[
+                                                        cand_hand
+                                                    ][prev_finger],
                                                 )
                                                 p_lss_base = (
                                                     (dist - neutral_dist - 1.2)
@@ -1150,8 +1256,12 @@ class TypingCostCalculator:
                                                 prev_row == 2 and cand_row == 0
                                             ):
                                                 w_dyn = max(
-                                                    self.profile.finger_dynamic_weights[cand_hand][cand_finger],
-                                                    self.profile.finger_dynamic_weights[cand_hand][prev_finger],
+                                                    self.profile.finger_dynamic_weights[
+                                                        cand_hand
+                                                    ][cand_finger],
+                                                    self.profile.finger_dynamic_weights[
+                                                        cand_hand
+                                                    ][prev_finger],
                                                 )
                                                 p_fss += (
                                                     self.profile.scissor_penalty
@@ -1188,7 +1298,9 @@ class TypingCostCalculator:
                                             dx * dx + dy * dy + (dz * w_z) ** 2
                                         ) ** 0.5
 
-                                    w_dyn = self.profile.finger_dynamic_weights[cand_hand][cand_finger]
+                                    w_dyn = self.profile.finger_dynamic_weights[
+                                        cand_hand
+                                    ][cand_finger]
                                     p_sfb = (
                                         self.profile.sfb_base_penalty
                                         + self.profile.sfb_dist_multiplier
@@ -1225,8 +1337,12 @@ class TypingCostCalculator:
                                             cur_row == 2 and cand_row == 0
                                         ):
                                             w_dyn = max(
-                                                self.profile.finger_dynamic_weights[c_hand][c_finger],
-                                                self.profile.finger_dynamic_weights[cand_hand][cand_finger],
+                                                self.profile.finger_dynamic_weights[
+                                                    c_hand
+                                                ][c_finger],
+                                                self.profile.finger_dynamic_weights[
+                                                    cand_hand
+                                                ][cand_finger],
                                             )
                                             p_scissor = (
                                                 self.profile.scissor_penalty * w_dyn
@@ -1266,28 +1382,43 @@ class TypingCostCalculator:
                                                 + (c1[1] - c2[1]) ** 2
                                             )
 
-                                        if f_norm_to - f_norm_from == 1:
-                                            p_roll = max(
-                                                0.0,
-                                                self.profile.roll_inward_base
-                                                - self.profile.roll_dist_decay
-                                                * roll_dist,
-                                            )
-                                            if self.verbose:
-                                                step_logs.append(
-                                                    f"  -> Inward Roll Bonus (-{p_roll:.2f})"
+                                        f_diff = abs(f_norm_to - f_norm_from)
+                                        if f_diff in (1, 2, 3):
+                                            if f_norm_to > f_norm_from:
+                                                p_roll = max(
+                                                    0.0,
+                                                    self.profile.roll_inward_base
+                                                    - self.profile.roll_dist_decay
+                                                    * roll_dist,
                                                 )
-                                        elif f_norm_from - f_norm_to == 1:
-                                            p_roll = max(
-                                                0.0,
-                                                self.profile.roll_outward_base
-                                                - self.profile.roll_dist_decay
-                                                * roll_dist,
-                                            )
-                                            if self.verbose:
-                                                step_logs.append(
-                                                    f"  -> Outward Roll Bonus (-{p_roll:.2f})"
+                                                if self.verbose:
+                                                    step_logs.append(
+                                                        f"  -> Inward Roll Bonus (-{p_roll:.2f})"
+                                                    )
+                                            else:
+                                                p_roll = max(
+                                                    0.0,
+                                                    self.profile.roll_outward_base
+                                                    - self.profile.roll_dist_decay
+                                                    * roll_dist,
                                                 )
+                                                if self.verbose:
+                                                    step_logs.append(
+                                                        f"  -> Outward Roll Bonus (-{p_roll:.2f})"
+                                                    )
+
+                                            # 指ペアごとのロール容易度ウェイト適用 (人差し・中指は軽減量アップ、小指・薬指は控えめ)
+                                            pair_key = tuple(
+                                                sorted((c_finger, cand_finger))
+                                            )
+                                            pair_weight = (
+                                                self.profile.roll_pair_weights.get(
+                                                    pair_key, 1.0
+                                                )
+                                            )
+                                            p_roll *= pair_weight
+                                        else:
+                                            p_roll = 0.0
                                         if abs(cur_row - cand_row) >= 2:
                                             p_roll = 0.0
                                         if (
@@ -1364,7 +1495,9 @@ class TypingCostCalculator:
                                             cos_theta = (v1x * v2x + v1y * v2y) / (
                                                 mag1 * mag2
                                             )
-                                            w_dyn = self.profile.finger_dynamic_weights[cand_hand].get(cand_finger, 1.0)
+                                            w_dyn = self.profile.finger_dynamic_weights[
+                                                cand_hand
+                                            ].get(cand_finger, 1.0)
                                             dist_redirect = mag1 + mag2
                                             p_redirect = min(
                                                 (dist_redirect**2)
@@ -1471,7 +1604,9 @@ class TypingCostCalculator:
                             if h == cand_hand and f == cand_finger
                         )
                         if same_finger_burst > 0:
-                            w_dyn = self.profile.finger_dynamic_weights[cand_hand][cand_finger]
+                            w_dyn = self.profile.finger_dynamic_weights[cand_hand][
+                                cand_finger
+                            ]
                             p_finger_fatigue = (same_finger_burst**1.4) * 5.0 * w_dyn
                             c_finger_fatigue += p_finger_fatigue
                             step_cost += p_finger_fatigue
@@ -1628,9 +1763,9 @@ def evaluate_layout(
     board_mode: str = "row_staggered",
     norm: float = 1.0,
     silent: bool = False,
-    use_c_for_k: bool = False,
+    c_k: bool = False,
 ) -> float:
-    if use_c_for_k:
+    if c_k:
         text_to_check = text_to_check.replace("k", "c").replace("K", "C")
 
     # "default" か "calculated" を指定して初期化
@@ -1758,39 +1893,109 @@ def calc(japanese):
             # 2. 評価する共通レイアウトのリスト
             layouts_to_test = [
                 ("QWERTY", "qwertyuiopasdfghjkl;zxcvbnm,./"),
-                ("Arensito", "ql,p/;fudkarenbgsitozw.hjvcymx"),
-                ("FMIX", "qwldkjfuy;asrtghneiozxcvbpm,./", {"use_c_for_k": True}),
-                ("FMIX_2", "qwldkjfuy;asrtgmneiozxcvbph,./", {"use_c_for_k": True}),
-                # ("FMIX16", "qwldkjfuy;arstghneiozxcvbpm,./", {"use_c_for_k": True}),
+                ("Stream2", "qprdkvcuy;asntwmheiozxlgbjf,./", {"c_k": True}),
+                ("Stream3", "qprdkvjuy;asntwmheiozxlgbcf,./", {"c_k": True}),
+                # ("Wakasagi3", "qprdkjcuyxatnswmheioz;lgbfv,./", {"c_k": True}),
+                # ("Wakasagi2", "qprdcbkuyxatnswmheioz;lgjfv,./"),
+                # (
+                #     "STRMdkjlfgcv",
+                #     "qprdkjluy;atnswmheiozxfgbcv,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjlfgcm",
+                #     "qprdkjluy;atnswvheiozxfgbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjflgcv",
+                #     "qprdkjfuy;atnswmheiozxlgbcv,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjlfgcv",
+                #     "qprdkjluy;atnswmheiozxfgbcv,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMpkjflgcm",
+                #     "qwrpkjfuy;atnsdvheiozxlgbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMpkjfldcm",
+                #     "qwrpkjfuy;atnsgvheiozxldbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMpkjlfgcm",
+                #     "qwrpkjluy;atnsdvheiozxfgbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMpkjlfdcm",
+                #     "qwrpkjluy;atnsgvheiozxfdbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjflgcm",
+                #     "qprdkjfuy;atnswvheiozxlgbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjlfgcm",
+                #     "qprdkjluy;atnswvheiozxfgbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjflwcm",
+                #     "qprdkjfuy;atnsgvheiozxlwbcm,./",
+                #     {"c_k": True},
+                # ),
+                # (
+                #     "STRMdkjlfwcm",
+                #     "qprdkjluy;atnsgvheiozxfwbcm,./",
+                #     {"c_k": True},
+                # ),
+                ("Wakasagi ", "qprdcbkuyxatnswmheio/,lgjfv;z."),
+                # ("FMIX12f", "qwfrkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
+                # ("FMIX12f2", "qwfrjylup;asdtghneiozxcvbkm,./", {"c_k": True}),
+                # ("TwoFace r2.1", "qwerfylupjasdtghneiozxcvbkm,./"),
+                # ("TwoFace r2.4", "qwerfylupjasdtgmheiozxcvbnk,./"),
+                # ("TwoFace r2.2", "qwerfylupjasdtgmneiozxcvbkh,./"),
+                # ("TwoFace r2.3", "qwerfjluypasdtghneiozxcvbkm,./"),
+                # ("TwoFace r3", "qwerfjluykasdtghneiozxcvbpm,./", {"c_k": True}),
+                # ("TwoFace r3.1", "qwerfpluyjasdtghneiozxcvbkm,./"),
+                # ("Arensito", "ql,p/;fudkarenbgsitozw.hjvcymx"),
+                # ("FMIX", "qwldkjfuy;asrtghneiozxcvbpm,./", {"c_k": True}),
+                # ("FMIX_2", "qwldkjfuy;asrtgmneiozxcvbph,./", {"c_k": True}),
+                # ("FMIX16", "qwldkjfuy;arstghneiozxcvbpm,./", {"c_k": True}),
                 # ("FMIX16_2", "qwldjkfuy;arstghneiozxcvbpm,./"),
-                ("MTGAP", "ypoujkdlcwinea,mhtsrqz/.:bfgvx", {"use_c_for_k": True}),
-                ("FMIX12f", "qwfrkylup;asdtghneiozxcvbjm,./", {"use_c_for_k": True}),
-                ("FMIX13f", "qwrfkylup;asdtghneiozxcvbjm,./", {"use_c_for_k": True}),
-                ("TwoFace r2", "qwerfylupjasdtghneiozxcvbkm,.;", {"use_c_for_k": True}),
+                # ("MTGAP", "ypoujkdlcwinea,mhtsrqz/.:bfgvx", {"c_k": True}),
+                # ("FMIX13f", "qwrfkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
                 # ("FMIX12", "qwlrkyfup;asdtghneiozxcvbjm,./"),
-                #            ("FMIX13", 'qwrlkyfup;asdtghneiozxcvbjm,./', {"use_c_for_k": True}),
-                ("Colemak", "qwfpgjluy;arstdhneiozxcvbkm,./", {"use_c_for_k": True}),
-                ("ColemakDH", "qwfpbjluy;arstgmneiozxcdvkh,./", {"use_c_for_k": True}),
+                #            ("FMIX13", 'qwrlkyfup;asdtghneiozxcvbjm,./', {"c_k": True}),
+                # ("Colemak", "qwfpgjluy;arstdhneiozxcvbkm,./", {"c_k": True}),
+                # ("ColemakDH", "qwfpbjluy;arstgmneiozxcdvkh,./", {"c_k": True}),
                 #            ("FMIX14", 'qwldkyfup;asrtghneiozxcvbjm,./'),
                 #            ("FMIX14 fuj", 'qwldkyfuj;asrtghneiozxcvbpm,./'),
                 #            ("FMIX14 vbk", 'qwldjyfup;asrtghneiozxcvbkm,./'),
-                ("Canary", "wlypbzfou'crstgmneiaqjvdkxh/,.", {"use_c_for_k": True}),
-                ("Dvorak", "/,.pyfgcrlaoeuidhtns;qjkxbmwvz", {"use_c_for_k": True}),
+                # ("Canary", "wlypbzfou'crstgmneiaqjvdkxh/,.", {"c_k": True}),
+                # ("Dvorak", "/,.pyfgcrlaoeuidhtns;qjkxbmwvz", {"c_k": True}),
                 # ("aret", "qcufkzlpy;aretdmnoisjwxgbvh,./"),
-                ("Wakasagi ", "qprdcbkuyxatnswmheio/,lgjfv;z."),
-                ("Wakasagi2", "qprdcbkuyxatnswmheioz;lgjfv,./"),
-                # ("Stream1  ", "qwrd;bkuyxatnsgmheiozplcjfv,./"),
-                ("Stream-m ", "qwrd;jluyxasntgvheiozpmcbkf,./"),
-                ("Stream-mf", "qwrdfjluyxasn[t,-]gnheiozpmcbkv,.;"),
-                ("oonishi", "qlu,.fwrypeiao-ktnshzxcv;gdmjb"),
+                # ("Stream   ", "qwrd;jluyxasntgvheiozpfcbkm,./"),
+                # ("STRM   ", "qwnd;jluyxasrtgvheiozpfcbkm,./"),
+                # ("Stream-m ", "qwrd;jluyxasntgvheiozpmcbkf,./"),
+                # ("Stream-mf", "qwrdfjluyxasn[t,-]gnheiozpmcbkv,.;"),
+                # ("oonishi", "qlu,.fwrypeiao-ktnshzxcv;gdmjb"),
                 # ("Stream-m;j", "qwrd;jluyxasntgvheiozpmcbkf,./"),
                 # ("Stream-m;jpr", "qprd;jluyxasntgvheiozwmcbkf,./"),
-                # ("Stream2", "qwrd;jluyxasntgvheiozpfcbkm,./", {"use_c_for_k": False}),
-                # ("StreamXX", "qdrw;jluyxasntgvheiozcbpfkm,./", {"use_c_for_k": False}),
-                # ("Stream2x", "qwrd;jluyxasntgvheiozpmcbkf,./", {"use_c_for_k": False}),
-                # ("Stream3", "qwrd;jluyxasntgvhieozpfcbkm,./", {"use_c_for_k": False}),
-                # ("Stream4", "qwrd;bluyxasntgmheiozpfcjkv,./", {"use_c_for_k": False}),
-                # ("Stream5", "qwrd;bluyxasntgvheiozpfcjkm,./", {"use_c_for_k": False}),
+                # ("STRM", "qwrd;jluyxasntgvheiozpfcbkm,./", {"c_k": False}),
+                # ("StreamXX", "qdrw;jluyxasntgvheiozcbpfkm,./", {"c_k": False}),
+                # ("STRMx", "qwrd;jluyxasntgvheiozpmcbkf,./", {"c_k": False}),
+                # ("Stream3", "qwrd;jluyxasntgvhieozpfcbkm,./", {"c_k": False}),
+                # ("Stream4", "qwrd;bluyxasntgmheiozpfcjkv,./", {"c_k": False}),
+                # ("Stream5", "qwrd;bluyxasntgvheiozpfcjkm,./", {"c_k": False}),
                 # ("Boo", ",.ucvqfdlyaoesgbntri;x/wzphmkj"),
                 #            ("Stronk", 'fdlbvjgou,strnkymaeizqxhpwc/;.'),
                 #            ("aptv3", 'wgdfbqluoyrsthkjneaixcmpvz,.;/'),
@@ -1810,40 +2015,40 @@ def calc(japanese):
                         # (
                         #     "streamj",
                         #     "qwrd;jluyxasntg[nn]heiozpfcbkm,./",
-                        #     {"use_c_for_k": False},
+                        #     {"c_k": False},
                         # ),
                         # (
                         #     "streamj-c",
                         #     "qwrd;jluyxasntg[nn]heiozpfcbkm,./",
-                        #     {"use_c_for_k": True},
+                        #     {"c_k": True},
                         # ),
                         # (
                         #     "stream-mj",
                         #     "qwrd;j[yu]u[yo]xnsktg[nn]aeiozpmhb-[ya],./",
-                        #     {"use_c_for_k": False},
+                        #     {"c_k": False},
                         # ),
-                        (
-                            "minato-ei-simple",
-                            "qwrdf;luyxns[k,-]tg[nn]aeiozpmhbvj,./",
-                        ),
-                        (
-                            "minato-ei",
-                            "qwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpmh[b,v][-,a-][ya],./",
-                        ),
-                        (
-                            "minato-ei-ex",
-                            "qwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpm[h,ou][b,v][-,a-][ya],./",
-                        ),
-                        (
-                            "minato",
-                            "qwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[i,xi][e,xe]ozpmh[b,v][-,a-][ya],./",
-                        ),
+                        # (
+                        #     "minato-ei-simple",
+                        #     "jwrdf;luyxns[k,-]tg[nn]aeiozpmhbvj,./",
+                        # ),
+                        # (
+                        #     "minato-ei",
+                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpmh[b,v][-,a-][ya],./",
+                        # ),
+                        # (
+                        #     "minato-ei-ex",
+                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpm[h,ou][b,v][-,a-][ya],./",
+                        # ),
+                        # (
+                        #     "minato",
+                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[i,xi][e,xe]ozpmh[b,v][-,a-][ya],./",
+                        # ),
                         # (
                         #     "stream-mjfks",
                         #     "qwrdf;[yu,l]u[yo]xksntg[nn]aeiozpmh[b,v]-[ya],./",
-                        #     {"use_c_for_k": False},
+                        #     {"c_k": False},
                         # ),
-                        ("FMIX13R", "qwdrfylup;ask[t,-]ghneiozxcvbjm,./"),
+                        # ("FMIX13R", "qwdrfylup;ask[t,-]ghneiozxcvbjm,./"),
                         # ("kotone2j", "qwrdfj[yu]u[yo]xnstkg[nn]eaiozpmhb-[ya],./"),
                         # (
                         #     "kotone5jie",
@@ -1861,7 +2066,7 @@ def calc(japanese):
                 name = item[0]
                 layout = item[1]
                 opts = item[2] if len(item) > 2 else {}
-                use_c = opts.get("use_c_for_k", False) if japanese else False
+                use_c = opts.get("c_k", False) if japanese else False
 
                 score_orig, comps_orig, has_j_orig, count_orig = evaluate_layout(
                     name,
@@ -1871,7 +2076,7 @@ def calc(japanese):
                     board_mode=b_mode,
                     norm=qwerty_norm,
                     silent=True,
-                    use_c_for_k=use_c,
+                    c_k=use_c,
                 )
                 if text_alt:
                     score_alt, comps_alt, has_j_alt, count_alt = evaluate_layout(
@@ -1882,7 +2087,7 @@ def calc(japanese):
                         board_mode=b_mode,
                         norm=qwerty_norm,
                         silent=True,
-                        use_c_for_k=use_c,
+                        c_k=use_c,
                     )
                     if japanese and not has_j_orig:
                         best_score = score_alt
