@@ -3,7 +3,8 @@ import os
 import re
 import collections
 import math
-from typing import NamedTuple, Optional, List, Tuple
+import itertools
+from typing import NamedTuple, Optional, List, Tuple, Dict, Any
 
 # --- 定義データ ---
 BASE_CHARS = "qwertyuiopasdfghjkl;zxcvbnm,./"
@@ -330,8 +331,18 @@ class CalibrationProfile:
             0: {0: 2.2, 1: 1.8, 2: 1.2, 3: 1.0, 4: 1.0},  # Right hand
         }
     )
+    # 静的コスト用ウェイトテーブル (上段・中段・下段 × 各指/列)
+    # 仕様書第3章: 上段(Row 0), 中段(Row 1), 下段(Row 2)
+    # col 0: 左小, 1: 左薬, 2: 左中, 3: 左人外, 4: 左人内, 5: 右人内, 6: 右人外, 7: 右中, 8: 右薬, 9: 右小
+    static_weights: List[List[float]] = field(
+        default_factory=lambda: [
+            [2.0, 1.8, 1.3, 1.4, 2.0, 2.0, 1.4, 1.3, 1.8, 2.0],  # 上段 (Row 0)
+            [1.5, 1.4, 1.2, 1.1, 1.5, 1.5, 1.1, 1.2, 1.4, 1.6],  # 中段 (Row 1)
+            [2.2, 2.0, 1.5, 1.3, 1.6, 1.6, 1.3, 1.5, 2.0, 2.2],  # 下段 (Row 2)
+        ]
+    )
     base_cost_multiplier: float = 20.0  # (Static寄与率半減: 元40.0)
-    base_overhead: float = 5.0  # (Static寄与率半減: 元5.0)
+    base_overhead: float = 2.5  # (仕様書3章 BaseOverhead = 2.5)
     ligature_penalty_factor: float = 0
     tendon_threshold: float = 0.5
     flexion_penalty: float = 8.0
@@ -760,7 +771,14 @@ class TypingCostCalculator:
                 # ==========================================
                 # A. 静的コスト (Static Cost)
                 # ==========================================
-                strength_w = finger_weights[target_hand][target_finger]
+                if to_key in ROW_MAP and to_key in COL_MAP:
+                    row = ROW_MAP[to_key]
+                    col = COL_MAP[to_key]
+                    strength_w = self.profile.static_weights[row][col]
+                elif target_finger == 4:
+                    strength_w = 1.0  # 親指
+                else:
+                    strength_w = finger_weights[target_hand].get(target_finger, 1.0)
                 static_cost = strength_w * base_cost_multiplier + base_overhead
 
                 # ==========================================
@@ -778,7 +796,7 @@ class TypingCostCalculator:
                 )
 
                 # 最終コストは 静的コスト + 動的コスト (tupleで返す)
-                cost_list.append((int(static_cost), int(dynamic_cost)))
+                cost_list.append((round(static_cost, 2), round(dynamic_cost, 2)))
 
             calculated_matrix[from_key] = cost_list
 
@@ -1755,6 +1773,21 @@ class TypingCostCalculator:
         )
 
 
+def convert_k_by_vowels(text: str, vowel_map: Dict[str, str]) -> str:
+    """日本語ローマ字テキスト中のか行（k/K）の入力文字を、母音ごとにkまたはcに変換する"""
+
+    def repl(m):
+        ks = m.group(1)
+        rest = m.group(2)
+        vowel = m.group(3).lower()
+        chosen_k = vowel_map.get(vowel, "k")
+        res_ks = "".join(chosen_k.upper() if c.isupper() else chosen_k for c in ks)
+        return res_ks + rest + m.group(3)
+
+    pattern = re.compile(r"([kK]+)([ywYW]?)([aiueoAIUEO])")
+    return pattern.sub(repl, text)
+
+
 def evaluate_layout(
     name: str,
     layout: str,
@@ -1764,11 +1797,7 @@ def evaluate_layout(
     norm: float = 1.0,
     silent: bool = False,
     c_k: bool = False,
-) -> float:
-    if c_k:
-        text_to_check = text_to_check.replace("k", "c").replace("K", "C")
-
-    # "default" か "calculated" を指定して初期化
+) -> Tuple[float, Any, bool, int, Dict[str, str]]:
     calculator = TypingCostCalculator(
         layout,
         verbose=False,
@@ -1778,13 +1807,35 @@ def evaluate_layout(
         silent=silent,
     )
     has_j = "j" in calculator.layout_map
+    vowels = ["a", "i", "u", "e", "o"]
+    vowel_map = {v: "k" for v in vowels}
+
+    if c_k:
+        if "c" in calculator.layout_map:
+            # 20,000文字超の場合はサブサンプルで32通りの母音組み合わせ探索を高速化
+            sample_text = (
+                text_to_check[:20000] if len(text_to_check) > 20000 else text_to_check
+            )
+            best_cost = float("inf")
+            best_map = vowel_map
+
+            for combo in itertools.product(["k", "c"], repeat=5):
+                vmap = dict(zip(vowels, combo))
+                conv = convert_k_by_vowels(sample_text, vmap)
+                _, cost, _, _ = calculator.calculate(conv)
+                if cost < best_cost:
+                    best_cost = cost
+                    best_map = vmap
+            vowel_map = best_map
+        text_to_check = convert_k_by_vowels(text_to_check, vowel_map)
+
     _, normalized_cost, count, comps = calculator.calculate(text_to_check)
     result = (normalized_cost / norm) * 100 if norm != 1.0 else normalized_cost
 
     if not silent:
         print(f"[{cost_mode.upper():<10}] Layout: {name:<12} : Score: {result:.4f}")
 
-    return result, comps, has_j, count
+    return result, comps, has_j, count, vowel_map
 
 
 def calc(japanese):
@@ -1867,7 +1918,7 @@ def calc(japanese):
 
             # 1. 基準となるQWERTYのスコアを計算
             qwerty_layout = "qwertyuiopasdfghjkl;zxcvbnm,./"
-            qwerty_score_orig, _, _, _ = evaluate_layout(
+            qwerty_score_orig, _, _, _, _ = evaluate_layout(
                 "QWERTY",
                 qwerty_layout,
                 text_to_check,
@@ -1877,7 +1928,7 @@ def calc(japanese):
                 silent=True,
             )
             if text_alt:
-                qwerty_score_alt, _, _, _ = evaluate_layout(
+                qwerty_score_alt, _, _, _, _ = evaluate_layout(
                     "QWERTY",
                     qwerty_layout,
                     text_alt,
@@ -1895,169 +1946,53 @@ def calc(japanese):
                 ("QWERTY", "qwertyuiopasdfghjkl;zxcvbnm,./"),
                 ("Stream2", "qprdkvcuy;asntwmheiozxlgbjf,./", {"c_k": True}),
                 ("Stream3", "qprdkvjuy;asntwmheiozxlgbcf,./", {"c_k": True}),
-                # ("Wakasagi3", "qprdkjcuyxatnswmheioz;lgbfv,./", {"c_k": True}),
-                # ("Wakasagi2", "qprdcbkuyxatnswmheioz;lgjfv,./"),
-                # (
-                #     "STRMdkjlfgcv",
-                #     "qprdkjluy;atnswmheiozxfgbcv,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjlfgcm",
-                #     "qprdkjluy;atnswvheiozxfgbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjflgcv",
-                #     "qprdkjfuy;atnswmheiozxlgbcv,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjlfgcv",
-                #     "qprdkjluy;atnswmheiozxfgbcv,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMpkjflgcm",
-                #     "qwrpkjfuy;atnsdvheiozxlgbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMpkjfldcm",
-                #     "qwrpkjfuy;atnsgvheiozxldbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMpkjlfgcm",
-                #     "qwrpkjluy;atnsdvheiozxfgbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMpkjlfdcm",
-                #     "qwrpkjluy;atnsgvheiozxfdbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjflgcm",
-                #     "qprdkjfuy;atnswvheiozxlgbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjlfgcm",
-                #     "qprdkjluy;atnswvheiozxfgbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjflwcm",
-                #     "qprdkjfuy;atnsgvheiozxlwbcm,./",
-                #     {"c_k": True},
-                # ),
-                # (
-                #     "STRMdkjlfwcm",
-                #     "qprdkjluy;atnsgvheiozxfwbcm,./",
-                #     {"c_k": True},
-                # ),
                 ("Wakasagi ", "qprdcbkuyxatnswmheio/,lgjfv;z."),
-                # ("FMIX12f", "qwfrkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
-                # ("FMIX12f2", "qwfrjylup;asdtghneiozxcvbkm,./", {"c_k": True}),
-                # ("TwoFace r2.1", "qwerfylupjasdtghneiozxcvbkm,./"),
-                # ("TwoFace r2.4", "qwerfylupjasdtgmheiozxcvbnk,./"),
-                # ("TwoFace r2.2", "qwerfylupjasdtgmneiozxcvbkh,./"),
-                # ("TwoFace r2.3", "qwerfjluypasdtghneiozxcvbkm,./"),
-                # ("TwoFace r3", "qwerfjluykasdtghneiozxcvbpm,./", {"c_k": True}),
-                # ("TwoFace r3.1", "qwerfpluyjasdtghneiozxcvbkm,./"),
+                ("FMIX12f", "qwfrkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
+                ("TwoFace r2.0", "qwerfylupjasdtghneiozxcvbkm,./"),
+                # ("TwoFace r2.1", "qwerfylupjasdtgmneiozxcvbkh,./"),
+                ("TwoFace r2.2", "qwerfkluyjasdtghneiozxcvbpm,./"),
+                # ("TwoFace r2.3", "qwerfjluykasdtghneiozxcvbpm,./"),
                 # ("Arensito", "ql,p/;fudkarenbgsitozw.hjvcymx"),
                 # ("FMIX", "qwldkjfuy;asrtghneiozxcvbpm,./", {"c_k": True}),
-                # ("FMIX_2", "qwldkjfuy;asrtgmneiozxcvbph,./", {"c_k": True}),
-                # ("FMIX16", "qwldkjfuy;arstghneiozxcvbpm,./", {"c_k": True}),
+                ("FMIX16", "qwldkjfuy;arstghneiozxcvbpm,./", {"c_k": True}),
                 # ("FMIX16_2", "qwldjkfuy;arstghneiozxcvbpm,./"),
-                # ("MTGAP", "ypoujkdlcwinea,mhtsrqz/.:bfgvx", {"c_k": True}),
+                ("MTGAP", "ypoujkdlcwinea,mhtsrqz/.:bfgvx", {"c_k": True}),
                 # ("FMIX13f", "qwrfkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
                 # ("FMIX12", "qwlrkyfup;asdtghneiozxcvbjm,./"),
-                #            ("FMIX13", 'qwrlkyfup;asdtghneiozxcvbjm,./', {"c_k": True}),
-                # ("Colemak", "qwfpgjluy;arstdhneiozxcvbkm,./", {"c_k": True}),
-                # ("ColemakDH", "qwfpbjluy;arstgmneiozxcdvkh,./", {"c_k": True}),
-                #            ("FMIX14", 'qwldkyfup;asrtghneiozxcvbjm,./'),
+                # ("FMIX13", "qwrlkyfup;asdtghneiozxcvbjm,./", {"c_k": True}),
+                ("Colemak", "qwfpgjluy;arstdhneiozxcvbkm,./", {"c_k": True}),
+                ("ColemakDH", "qwfpbjluy;arstgmneiozxcdvkh,./", {"c_k": True}),
+                ("FMIX14", "qwldkyfup;asrtghneiozxcvbjm,./"),
                 #            ("FMIX14 fuj", 'qwldkyfuj;asrtghneiozxcvbpm,./'),
                 #            ("FMIX14 vbk", 'qwldjyfup;asrtghneiozxcvbkm,./'),
-                # ("Canary", "wlypbzfou'crstgmneiaqjvdkxh/,.", {"c_k": True}),
-                # ("Dvorak", "/,.pyfgcrlaoeuidhtns;qjkxbmwvz", {"c_k": True}),
-                # ("aret", "qcufkzlpy;aretdmnoisjwxgbvh,./"),
-                # ("Stream   ", "qwrd;jluyxasntgvheiozpfcbkm,./"),
-                # ("STRM   ", "qwnd;jluyxasrtgvheiozpfcbkm,./"),
-                # ("Stream-m ", "qwrd;jluyxasntgvheiozpmcbkf,./"),
-                # ("Stream-mf", "qwrdfjluyxasn[t,-]gnheiozpmcbkv,.;"),
-                # ("oonishi", "qlu,.fwrypeiao-ktnshzxcv;gdmjb"),
-                # ("Stream-m;j", "qwrd;jluyxasntgvheiozpmcbkf,./"),
-                # ("Stream-m;jpr", "qprd;jluyxasntgvheiozwmcbkf,./"),
-                # ("STRM", "qwrd;jluyxasntgvheiozpfcbkm,./", {"c_k": False}),
-                # ("StreamXX", "qdrw;jluyxasntgvheiozcbpfkm,./", {"c_k": False}),
-                # ("STRMx", "qwrd;jluyxasntgvheiozpmcbkf,./", {"c_k": False}),
-                # ("Stream3", "qwrd;jluyxasntgvhieozpfcbkm,./", {"c_k": False}),
-                # ("Stream4", "qwrd;bluyxasntgmheiozpfcjkv,./", {"c_k": False}),
-                # ("Stream5", "qwrd;bluyxasntgvheiozpfcjkm,./", {"c_k": False}),
-                # ("Boo", ",.ucvqfdlyaoesgbntri;x/wzphmkj"),
-                #            ("Stronk", 'fdlbvjgou,strnkymaeizqxhpwc/;.'),
-                #            ("aptv3", 'wgdfbqluoyrsthkjneaixcmpvz,.;/'),
+                ("Canary", "wlypbzfou'crstgmneiaqjvdkxh/,.", {"c_k": True}),
+                ("Dvorak", "/,.pyfgcrlaoeuidhtns;qjkxbmwvz", {"c_k": True}),
+                ("aret", "qcufkzlpy;aretdmnoisjwxgbvh,./"),
+                ("Stream   ", "qwrd;jluyxasntgvheiozpfcbkm,./"),
+                ("oonishi", "qlu,.fwrypeiao-ktnshzxcv;gdmjb"),
+                ("Boo", ",.ucvqfdlyaoesgbntri;x/wzphmkj"),
+                # ("Stronk", "fdlbvjgou,strnkymaeizqxhpwc/;."),
+                # ("aptv3", "wgdfbqluoyrsthkjneaixcmpvz,.;/"),
                 # ("kotone", "qwdrfjluyxnstegceaiozpmhbkv,./"),
-                # ("kotone2", "qwrdfjluyxnstegceaiozpmhbkv,./"),
-                #            ("kotone3", 'qwrdfjluyxsntegceaiozpmhbkv,./'),
-                #            ("kotone4", 'qwrdfjluyxstnegceaiozpmhbkv,./'),
-                # ("kotone5", "qwrdfjluyxnstagcaieozpmhbkv,./"),
-                # ("kotone6", "qwrdfjluyxnstagcaeiozpmhbkv,./"),
-                # ("kotone7", "qwrdbjluyxnstagcaeiozpmhfkv,./"),
             ]
 
             # 3. 日本語モードの場合は、日本語特化配列を追加
             if japanese:
                 layouts_to_test.extend(
                     [
+                        (
+                            "minato-simple",
+                            "jwrdf;luyxns[k,-]tg[nn]aeiozpmhbvj,./",
+                        ),
+                        (
+                            "minato",
+                            "jwrdf;[yu,l]u[yo]xnsktg[nn,ann][a,ann][e,en][i,in][o,on]zpmh[b,v][-,a-][ya,yan],./",
+                        ),
                         # (
-                        #     "streamj",
-                        #     "qwrd;jluyxasntg[nn]heiozpfcbkm,./",
-                        #     {"c_k": False},
+                        #     "minato-ex",
+                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpm[h,ou][b,v][-,a-][ya,ya],./",
                         # ),
-                        # (
-                        #     "streamj-c",
-                        #     "qwrd;jluyxasntg[nn]heiozpfcbkm,./",
-                        #     {"c_k": True},
-                        # ),
-                        # (
-                        #     "stream-mj",
-                        #     "qwrd;j[yu]u[yo]xnsktg[nn]aeiozpmhb-[ya],./",
-                        #     {"c_k": False},
-                        # ),
-                        # (
-                        #     "minato-ei-simple",
-                        #     "jwrdf;luyxns[k,-]tg[nn]aeiozpmhbvj,./",
-                        # ),
-                        # (
-                        #     "minato-ei",
-                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpmh[b,v][-,a-][ya],./",
-                        # ),
-                        # (
-                        #     "minato-ei-ex",
-                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpm[h,ou][b,v][-,a-][ya],./",
-                        # ),
-                        # (
-                        #     "minato",
-                        #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[i,xi][e,xe]ozpmh[b,v][-,a-][ya],./",
-                        # ),
-                        # (
-                        #     "stream-mjfks",
-                        #     "qwrdf;[yu,l]u[yo]xksntg[nn]aeiozpmh[b,v]-[ya],./",
-                        #     {"c_k": False},
-                        # ),
-                        # ("FMIX13R", "qwdrfylup;ask[t,-]ghneiozxcvbjm,./"),
-                        # ("kotone2j", "qwrdfj[yu]u[yo]xnstkg[nn]eaiozpmhb-[ya],./"),
-                        # (
-                        #     "kotone5jie",
-                        #     "qwrdfj[yu]u[yo]xnstkg[nn,ann]aieozpmhb[-,a-][ya],./",
-                        # ),
-                        # (
-                        #     "kotone6jei",
-                        #     "qwrdfj[yu]u[yo]xnstkg[nn,ann]aeiozpmhb[-,a-][ya],./",
-                        # ),
+                        ("FMIX13R", "qwdrfylup;ask[t,-]ghneiozxcvbjm,./"),
                     ]
                 )
 
@@ -2068,47 +2003,56 @@ def calc(japanese):
                 opts = item[2] if len(item) > 2 else {}
                 use_c = opts.get("c_k", False) if japanese else False
 
-                score_orig, comps_orig, has_j_orig, count_orig = evaluate_layout(
-                    name,
-                    layout,
-                    text_to_check,
-                    cost_mode,
-                    board_mode=b_mode,
-                    norm=qwerty_norm,
-                    silent=True,
-                    c_k=use_c,
-                )
-                if text_alt:
-                    score_alt, comps_alt, has_j_alt, count_alt = evaluate_layout(
+                score_orig, comps_orig, has_j_orig, count_orig, vmap_orig = (
+                    evaluate_layout(
                         name,
                         layout,
-                        text_alt,
+                        text_to_check,
                         cost_mode,
                         board_mode=b_mode,
                         norm=qwerty_norm,
                         silent=True,
                         c_k=use_c,
                     )
+                )
+                if text_alt:
+                    score_alt, comps_alt, has_j_alt, count_alt, vmap_alt = (
+                        evaluate_layout(
+                            name,
+                            layout,
+                            text_alt,
+                            cost_mode,
+                            board_mode=b_mode,
+                            norm=qwerty_norm,
+                            silent=True,
+                            c_k=use_c,
+                        )
+                    )
                     if japanese and not has_j_orig:
                         best_score = score_alt
                         best_comps = comps_alt
                         best_count = count_alt
+                        best_vmap = vmap_alt
                         label = "Alt(zya)"
-                        if use_c:
-                            label += ", k->c"
                     else:
                         is_orig = score_orig <= score_alt
                         best_score = score_orig if is_orig else score_alt
                         best_comps = comps_orig if is_orig else comps_alt
                         best_count = count_orig if is_orig else count_alt
+                        best_vmap = vmap_orig if is_orig else vmap_alt
                         label = "Orig" if is_orig else "Alt(zya)"
-                        if use_c:
-                            label += ", k->c"
                 else:
                     best_score = score_orig
                     best_comps = comps_orig
                     best_count = count_orig
-                    label = "Orig, k->c" if use_c else "Orig"
+                    best_vmap = vmap_orig
+                    label = "Orig"
+
+                if use_c:
+                    v_str = ",".join(
+                        f"{best_vmap[v]}{v}" for v in ["a", "i", "u", "e", "o"]
+                    )
+                    label += f", c_k({v_str})"
 
                 print(
                     f"[{cost_mode.upper():<10}] Layout: {name:<12} : Score: {best_score:.4f} ({label})"
