@@ -367,6 +367,33 @@ class CalibrationProfile:
             (0, 1): 0.7,  # 小指・薬指 (腱干渉により器用さが低い)
         }
     )
+    # --- v0.92 追加: 36種アルペジオ分類・生体特性パラメータ ---
+    # 薬指(1)を先に接地・固定して内側(2,3)へ振り出すアンカー効果のボーナス乗数
+    ring_anchor_inward_mult: float = 1.15
+    # 内側(2,3)から薬指(1)へ着地する際の腱結合ブレーキ（ロール軽減率の減衰）
+    ring_landing_outward_mult: float = 0.80
+    # 異段・非隣接ロール（小指・薬指起点）の共収縮ペナルティ（Tendon へ計上）
+    skip_roll_co_contraction_penalty: float = 3.0
+    # 同段・非隣接（指飛ばし: sf, lj, ;j, ;k, af, ad 等）の連動抑制コスト割増係数
+    skip_same_row_coupling_mult: float = 1.15
+    # 36種アルペジオ基準テーブル（右手20種・左手16種、4分類準拠）
+    arpeggio_36_pairs: Dict[int, set] = field(
+        default_factory=lambda: {
+            0: {  # 右手 (20種)
+                ("j", "k"), ("k", "j"), ("i", "j"), ("j", "i"),
+                ("l", "j"), (";", "j"), (";", "k"), ("o", "j"),
+                ("k", "m"), ("m", "k"), ("o", "i"), ("i", "o"),
+                ("u", "i"), ("i", "u"), ("k", "n"), ("n", "k"),
+                ("l", "n"), ("l", "m"), (";", "m"), (";", "i"),
+            },
+            1: {  # 左手 (16種)
+                ("r", "e"), ("e", "r"), ("f", "d"), ("d", "f"),
+                ("e", "f"), ("f", "e"), ("s", "f"), ("w", "f"),
+                ("w", "e"), ("e", "w"), ("a", "f"), ("a", "d"),
+                ("d", "v"), ("v", "d"), ("s", "v"), ("a", "e"),
+            },
+        }
+    )
     fatigue_curve: List[float] = field(
         default_factory=lambda: [1.0, 1.01, 1.025, 1.05, 1.09]
     )
@@ -884,19 +911,19 @@ class TypingCostCalculator:
                             continue
                         if (
                             i + match_len <= total_len
-                            and processed_text[i : i + match_len] == shifted_str
+                            and processed_text[i : i + match_len].lower() == shifted_str.lower()
                         ):
-                            if base_str in self.layout_map:
-                                matches.append(
-                                    (
-                                        base_str,
-                                        match_len,
-                                        False,
-                                        False,
-                                        True,
-                                        processed_text[i : i + match_len],
-                                    )
+                            target_base = base_str if base_str in self.layout_map else "f"
+                            matches.append(
+                                (
+                                    target_base,
+                                    match_len,
+                                    False,
+                                    False,
+                                    True,
+                                    processed_text[i : i + match_len],
                                 )
+                            )
 
             if not matches:
                 unhandled_chars.add(char)
@@ -999,7 +1026,8 @@ class TypingCostCalculator:
                             c_finger_pos[s_idx] = s_base
 
                         if is_sands:
-                            c_base_stroke += 5.0
+                            # SandSシフトのコスト半減 (base_stroke: 5.0 -> 2.5, 親指打鍵コスト: x0.5)
+                            c_base_stroke += 2.5
                             s_hand = 0 if cand_hand == 1 else 1
                             s_base = "rthumb" if s_hand == 0 else "lthumb"
                             s_idx = 4 if s_hand == 1 else 9
@@ -1013,11 +1041,10 @@ class TypingCostCalculator:
                             s_cost = s_static
                             if c_hand == s_hand:
                                 s_cost += s_dynamic
+                            s_cost *= 0.5
                             step_cost += max(0, s_cost)
                             c_move += max(0, s_cost)
 
-                            c_last_last_finger = c_finger if s_hand == c_hand else None
-                            c_hand, c_finger, c_base = s_hand, 4, s_base
                             c_finger_pos[s_idx] = s_base
 
                         cand_idx = cand_finger if cand_hand == 1 else cand_finger + 5
@@ -1435,6 +1462,22 @@ class TypingCostCalculator:
                                                 )
                                             )
                                             p_roll *= pair_weight
+
+                                            # --- v0.91 追加: 薬指のアンカー効果と腱結合ブレーキ ---
+                                            # 薬指(1)を先に打鍵して固定 → 中指(2)・人差し指(3) は支点から振り出すため通りやすい
+                                            if c_finger == 1 and cand_finger in (2, 3):
+                                                p_roll *= self.profile.ring_anchor_inward_mult
+                                                if self.verbose:
+                                                    step_logs.append(
+                                                        f"  -> Ring Anchor Inward Bonus (x{self.profile.ring_anchor_inward_mult})"
+                                                    )
+                                            # 内側(2,3) → 薬指(1) 着地は腱の引き合いがブレーキになり負荷が高い
+                                            elif c_finger in (2, 3) and cand_finger == 1:
+                                                p_roll *= self.profile.ring_landing_outward_mult
+                                                if self.verbose:
+                                                    step_logs.append(
+                                                        f"  -> Ring Landing Brake (x{self.profile.ring_landing_outward_mult})"
+                                                    )
                                         else:
                                             p_roll = 0.0
                                         if abs(cur_row - cand_row) >= 2:
@@ -1449,6 +1492,23 @@ class TypingCostCalculator:
                                             cand_finger,
                                         ):
                                             p_roll = 0.0
+
+                                        # --- v0.91 追加: 異段・非隣接ロール（小指・薬指起点）の共収縮ペナルティ ---
+                                        # 薬指・小指起点の段またぎ指飛ばし(例: ln, sv, ;m, ;n, ;i, ae 等)は
+                                        # アルペジオとして成立するが、腱の引き合いによる不要な力み(共収縮)を p_tendon に計上する
+                                        if (
+                                            p_roll > 0.0
+                                            and f_diff >= 2
+                                            and cur_row != cand_row
+                                            and c_finger in (0, 1)
+                                            and cand_finger in (2, 3)
+                                        ):
+                                            co_pen = self.profile.skip_roll_co_contraction_penalty
+                                            p_tendon += co_pen
+                                            if self.verbose:
+                                                step_logs.append(
+                                                    f"  -> Skip-Roll Co-contraction Penalty (+{co_pen})"
+                                                )
 
                                         # Multi-Roll Acceleration (Combo)
                                         if p_roll > 0.0 and len(node.history) >= 2:
@@ -1944,33 +2004,33 @@ def calc(japanese):
             # 2. 評価する共通レイアウトのリスト
             layouts_to_test = [
                 ("QWERTY", "qwertyuiopasdfghjkl;zxcvbnm,./"),
-                ("Stream2", "qprdkvcuy;asntwmheiozxlgbjf,./", {"c_k": True}),
-                ("Stream3", "qprdkvjuy;asntwmheiozxlgbcf,./", {"c_k": True}),
-                ("Wakasagi ", "qprdcbkuyxatnswmheio/,lgjfv;z."),
-                ("FMIX12f", "qwfrkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
-                ("TwoFace r2.0", "qwerfylupjasdtghneiozxcvbkm,./"),
+                #("Stream2", "qprdkvcuy;asntwmheiozxlgbjf,./", {"c_k": True}),
+                #("Stream3", "qprdkvjuy;asntwmheiozxlgbcf,./", {"c_k": True}),
+                #("Wakasagi ", "qprdcbkuyxatnswmheio/,lgjfv;z."),
+                #("FMIX12f", "qwfrkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
+                #("TwoFace r2.0", "qwerfylupjasdtghneiozxcvbkm,./"),
                 # ("TwoFace r2.1", "qwerfylupjasdtgmneiozxcvbkh,./"),
-                ("TwoFace r2.2", "qwerfkluyjasdtghneiozxcvbpm,./"),
+                #("TwoFace r2.2", "qwerfkluyjasdtghneiozxcvbpm,./"),
                 # ("TwoFace r2.3", "qwerfjluykasdtghneiozxcvbpm,./"),
                 # ("Arensito", "ql,p/;fudkarenbgsitozw.hjvcymx"),
                 # ("FMIX", "qwldkjfuy;asrtghneiozxcvbpm,./", {"c_k": True}),
-                ("FMIX16", "qwldkjfuy;arstghneiozxcvbpm,./", {"c_k": True}),
+                #("FMIX16", "qwldkjfuy;arstghneiozxcvbpm,./", {"c_k": True}),
                 # ("FMIX16_2", "qwldjkfuy;arstghneiozxcvbpm,./"),
-                ("MTGAP", "ypoujkdlcwinea,mhtsrqz/.:bfgvx", {"c_k": True}),
+                #("MTGAP", "ypoujkdlcwinea,mhtsrqz/.:bfgvx", {"c_k": True}),
                 # ("FMIX13f", "qwrfkylup;asdtghneiozxcvbjm,./", {"c_k": True}),
                 # ("FMIX12", "qwlrkyfup;asdtghneiozxcvbjm,./"),
                 # ("FMIX13", "qwrlkyfup;asdtghneiozxcvbjm,./", {"c_k": True}),
-                ("Colemak", "qwfpgjluy;arstdhneiozxcvbkm,./", {"c_k": True}),
-                ("ColemakDH", "qwfpbjluy;arstgmneiozxcdvkh,./", {"c_k": True}),
-                ("FMIX14", "qwldkyfup;asrtghneiozxcvbjm,./"),
+                #("Colemak", "qwfpgjluy;arstdhneiozxcvbkm,./", {"c_k": True}),
+                #("ColemakDH", "qwfpbjluy;arstgmneiozxcdvkh,./", {"c_k": True}),
+                #("FMIX14", "qwldkyfup;asrtghneiozxcvbjm,./"),
                 #            ("FMIX14 fuj", 'qwldkyfuj;asrtghneiozxcvbpm,./'),
                 #            ("FMIX14 vbk", 'qwldjyfup;asrtghneiozxcvbkm,./'),
-                ("Canary", "wlypbzfou'crstgmneiaqjvdkxh/,.", {"c_k": True}),
-                ("Dvorak", "/,.pyfgcrlaoeuidhtns;qjkxbmwvz", {"c_k": True}),
-                ("aret", "qcufkzlpy;aretdmnoisjwxgbvh,./"),
-                ("Stream   ", "qwrd;jluyxasntgvheiozpfcbkm,./"),
+                #("Canary", "wlypbzfou'crstgmneiaqjvdkxh/,.", {"c_k": True}),
+                #("Dvorak", "/,.pyfgcrlaoeuidhtns;qjkxbmwvz", {"c_k": True}),
+                #("aret", "qcufkzlpy;aretdmnoisjwxgbvh,./"),
+                #("Stream   ", "qwrd;jluyxasntgvheiozpfcbkm,./"),
                 ("oonishi", "qlu,.fwrypeiao-ktnshzxcv;gdmjb"),
-                ("Boo", ",.ucvqfdlyaoesgbntri;x/wzphmkj"),
+                #("Boo", ",.ucvqfdlyaoesgbntri;x/wzphmkj"),
                 # ("Stronk", "fdlbvjgou,strnkymaeizqxhpwc/;."),
                 # ("aptv3", "wgdfbqluoyrsthkjneaixcmpvz,.;/"),
                 # ("kotone", "qwdrfjluyxnstegceaiozpmhbkv,./"),
@@ -1980,19 +2040,31 @@ def calc(japanese):
             if japanese:
                 layouts_to_test.extend(
                     [
-                        (
-                            "minato-simple",
-                            "jwrdf;luyxns[k,-]tg[nn]aeiozpmhbvj,./",
+                         (
+                             "minato-simple",
+                             "jwrdf;luyxns[k,-]tg[nn]aeiozpmhbvj,./",
+                         ),
+                         (
+                             "minato",
+                             "jwrdf;[yu,l][u,unn][yo]xnsktg[nn,ann][a,ann][e,enn][i,inn][o,onn]zpmh[b,v][-,a-][ya,yan],./",
                         ),
                         (
-                            "minato",
-                            "jwrdf;[yu,l]u[yo]xnsktg[nn,ann][a,ann][e,en][i,in][o,on]zpmh[b,v][-,a-][ya,yan],./",
+                            "tsumugi",
+                            "jwrmf;lexxnstkg[nn][i,inn]aouzpd[h,v]b[-,i-]y,./",
+                        ),
+                        (
+                            "tsumugi2",
+                            "jwrmf;le,xnstkg[nn][i,inn]aouzpd[h,v]b[-,i-]yx./",
+                        ),
+                        (
+                            "tsumugi3",
+                            "jwrmf;uyoxnstkg[nn][a,ann]iuozpd[h,v]b[-,a-]e,./",
                         ),
                         # (
                         #     "minato-ex",
                         #     "jwrdf;[yu,l]u[yo]xnsktg[nn,ann]a[e,xe][i,xi]ozpm[h,ou][b,v][-,a-][ya,ya],./",
                         # ),
-                        ("FMIX13R", "qwdrfylup;ask[t,-]ghneiozxcvbjm,./"),
+                        #("FMIX13R", "qwdrfylup;ask[t,-]ghneiozxcvbjm,./"),
                     ]
                 )
 

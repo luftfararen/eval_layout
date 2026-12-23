@@ -1,4 +1,4 @@
-# キー配列生体力学評価モデル仕様書 (Calculated Mode v0.90)
+# キー配列生体力学評価モデル仕様書 (Calculated Mode v0.92)
 
 ## 0. 基本方針：評価要素の完全独立分離と15モジュール化
 
@@ -25,21 +25,17 @@
 | 14  | **HandFatigue**   | 疲労             | 同一手での連続連打による非線形な手全体の連続稼働疲労                                                        |
 | 15  | **FingerFatigue** | 疲労             | 直近5ストローク内における同一指の集中的・過多使用（累積酷使）疲労                                           |
 
----
-
 ## 1. 概要と基本設計思想
 
 本仕様書は、キーボードの物理的形状（ハードウェア特性）と、人間の手の解剖学的・生体力学的な制約（身体特性）をモデリングし、任意の論理配列が持つ「タイピングコスト（非効率性と疲労度）」を算出するための計算ロジックを定義する。
 
 ### 1-1. 両手10指トラッキングと動的計画法 (DP)
 
-本モデルは、直前の1打鍵だけではなく、**「10本すべての指の現在座標」**を常に記憶・追跡する。テキスト内の各文字に対し、どの手・どの指で打鍵するかの全分岐をシミュレーションし、動的計画法 (DP) によってテキスト全体でのトータルコストが最小となる最適な運指パスを計算する。
+本モデルは、直前の1打鍵だけではなく、「10本すべての指の現在座標」を常に記憶・追跡する。テキスト内の各文字に対し、どの手・どの指で打鍵するかの全分岐をシミュレーションし、動的計画法 (DP) によってテキスト全体でのトータルコストが最小となる最適な運指パスを計算する。
 
 ### 1-2. 欠落文字（ハイフン等）のシミュレーション
 
 コーパスに出現する文字（例：`-`）が配列に存在しない場合、親指モディファイア（`lthumb` / `rthumb`）をホールドしながらQWERTYの `f` / `j` 位置を打鍵する特殊動作としてシミュレーションされ、動的にコストが加算される。
-
----
 
 ## 2. 物理形状エミュレーションと座標変換
 
@@ -67,13 +63,13 @@
 - 左手（Hand 1）: 時計回り回転（$\theta$）
 - 右手（Hand 0）: 反時計回り回転（$-\theta$）
 
----
-
 ## 3. 第1階層: Static (静的コスト)
 
 キー単体を押し下げる際の「純粋な基礎負荷」。物理的な移動距離や段によるペナルティは含まない。
 
-$$C_{\text{static}} = W_{\text{strength}}[Hand][f] \times \text{base\_cost\_multiplier} + \text{BaseOverhead}$$
+$$
+C_{\text{static}} = W_{\text{strength}}[Hand][f] \times \text{base\_cost\_multiplier} + \text{BaseOverhead}
+$$
 
 - $\text{base\_cost\_multiplier} = 20.0$ （Static 寄与率半減）
 - $\text{BaseOverhead} = 2.5$ （打鍵1回につき無条件で加算される基本オーバーヘッド）
@@ -86,8 +82,6 @@ $$C_{\text{static}} = W_{\text{strength}}[Hand][f] \times \text{base\_cost\_mult
 | 下段 | 2.2    | 2.0    | 1.5    | 1.3            | 1.6            | 1.6            | 1.3            | 1.5    | 2.0    | 2.2    |
 
 別途移動コストを加算することを考慮し、上中下の差は最小限、調整項分のみにしてある。
-
----
 
 ## 4. 第2階層: Move (移動コスト)
 
@@ -117,7 +111,7 @@ $Y$ 座標は下段に行くほど大きくなる（0=上段, 1=ホーム段, 2=
 
 - $\Delta\theta_{\text{flex}} = \max(0, Y_{\text{curr}} - Y_{\text{neutral}}[f])$
 - $\Delta\theta_{\text{extend}} = \max(0, Y_{\text{neutral}}[f] - Y_{\text{curr}})$
-- $\Delta\theta_{\text{vertical}} = |Y_{\text{curr}} - Y_{\text{prev}}|$
+- $\Delta\theta_{\text{vertical}} = \vert Y_{\text{curr}} - Y_{\text{prev}} \vert$
 
 #### 横方向角度の左右手符号規則 ($X_{\text{sign}}$)
 
@@ -142,11 +136,15 @@ $Y$ 座標は下段に行くほど大きくなる（0=上段, 1=ホーム段, 2=
 | 中指 (Finger 2)     | 1.3                    | 1.0                      | 1.4                         | 0.9                         | 1.0                        | 1.20                                          |
 | 人差し指 (Finger 3) | 1.0                    | 1.4                      | 1.0                         | 0.8                         | 1.0                        | **1.10**                                      |
 
+※ **人差し指（屈曲優位: $k_{\text{flex}}=1.0$）**と**中指・薬指（伸展・クリアランス特性: $k_{\text{extend}}=1.0$）**の非対称性が反映されている。
+
 ### 4-3. 親指（Finger 4）のフォールバックモデル
 
 親指は他の4指と関節構造・可動軸が異なるため角度モデルから除外され、極座標系旋回運動モデルが適用される：
 
-$$C_{\text{thumb}} = (30.0 \times \Delta r + 10.0 \times \Delta\theta) \times 40.0$$
+$$
+C_{\text{thumb}} = (30.0 \times \Delta r + 10.0 \times \Delta\theta) \times 40.0
+$$
 
 内訳スコア（`flex`, `extend`, `abduction`, `adduction`, `vertical`）はすべて $0.0$ となる。
 
@@ -154,13 +152,19 @@ $$C_{\text{thumb}} = (30.0 \times \Delta r + 10.0 \times \Delta\theta) \times 40
 
 4指（Finger 0〜3）について、角度ベースコスト $C_{\text{angle}}(f)$ および距離補正成分 $D_{\text{approx}}$ を算出する：
 
-$$C_{\text{angle}}(f) = k_{\text{flex}}(f) \Delta\theta_{\text{flex}} + k_{\text{extend}}(f) \Delta\theta_{\text{extend}} + k_{\text{abduction}}(f) \Delta\theta_{\text{abduction}} + k_{\text{adduction}}(f) \Delta\theta_{\text{adduction}} + k_{\text{vertical}}(f) \Delta\theta_{\text{vertical}}$$
+$$
+C_{\text{angle}}(f) = k_{\text{flex}}(f) \Delta\theta_{\text{flex}} + k_{\text{extend}}(f) \Delta\theta_{\text{extend}} + k_{\text{abduction}}(f) \Delta\theta_{\text{abduction}} + k_{\text{adduction}}(f) \Delta\theta_{\text{adduction}} + k_{\text{vertical}}(f) \Delta\theta_{\text{vertical}}
+$$
 
-$$D_{\text{approx}} = \sqrt{(1.3 \times \Delta X)^2 + (\Delta Y)^2}$$
+$$
+D_{\text{approx}} = \sqrt{(1.3 \times \Delta X)^2 + (\Delta Y)^2}
+$$
 
 最終 Move コスト $C_{\text{move}}(f)$:
 
-$$C_{\text{move}}(f) = W_{\text{strength}}[f] \times \left(\alpha \times D_{\text{approx}} + \beta \times C_{\text{angle}}(f)\right)$$
+$$
+C_{\text{move}}(f) = W_{\text{strength}}[f] \times \left(\alpha \times D_{\text{approx}} + \beta \times C_{\text{angle}}(f)\right)
+$$
 
 - 重み初期値（Move 寄与率 40 倍）: $\alpha = 16.0$, $\beta = 48.0$
 
@@ -175,8 +179,6 @@ $$C_{\text{move}}(f) = W_{\text{strength}}[f] \times \left(\alpha \times D_{\tex
 - **同一キー連続打鍵 (Double Tap)**:
   直前と全く同じ物理キーを同一指・同一手で打鍵する場合、$C_{\text{move}} = 0.0$ および角度内訳すべて $0.0$ となる。
 
----
-
 ## 5. 第3階層: Posture (姿勢コスト)
 
 手全体あるいは複数指の相対的な位置関係による緊張や無理な姿勢に対するコスト。動的な器用さを示すウェイト $W_{\text{dynamic}}$ （左手: 小指 1.90, 薬指 1.60 / 右手: 小指 2.20, 薬指 1.80 / 中指: 1.20, 人差し・親指: 1.00）を適用する。
@@ -185,7 +187,9 @@ $$C_{\text{move}}(f) = W_{\text{strength}}[f] \times \left(\alpha \times D_{\tex
 
 各手の重心（$COM$）を指数移動平均（EMA）で追跡。他の指が重心から大きく離れている場合にペナルティが発生する。
 
-$$P_{\text{hand\_split}} = \max(0, \text{Dist}_{\text{from\_com}} - \text{NeutralDist} - 1.2) \times 4.0 \times W_{\text{dynamic}}$$
+$$
+P_{\text{hand\_split}} = \max(0, \text{Dist}_{\text{from\_com}} - \text{NeutralDist} - 1.2) \times 4.0 \times W_{\text{dynamic}}
+$$
 
 - $\text{NeutralDist}$: 人差し指・小指: 2.25, 中指・薬指: 0.75。
 
@@ -196,32 +200,46 @@ $$P_{\text{hand\_split}} = \max(0, \text{Dist}_{\text{from\_com}} - \text{Neutra
 - (小指, 薬指): $\alpha = 15.0, \beta = 2.0$
 - (薬指, 中指): $\alpha = 10.0, \beta = 1.0$
 
-$$P_{\text{tendon}} = \alpha \times (\max(0, \Delta Y - 0.5))^\beta$$
+$$
+P_{\text{tendon}} = \alpha \times (\max(0, \Delta Y - 0.5))^\beta
+$$
 
 ### 5-3. 屈曲限界 (Bottom Row Flexion Limit)
 
 中指または薬指が下段を打鍵する際、同一手の人差し指が上段に残っている場合、固定の追加加算値（**+8.0**）を適用する。
-
----
 
 ## 6. 第4階層: Sequence (文脈・配列流れコスト)
 
 ### 6-1. ペナルティ項目
 
 - **SFB (Same Finger Bigram)**: 同一指で異なるキーを直後連続打鍵。
-  $$C_{\text{sfb}} = (60.0 + 100.0 \times D_{\text{sfb}}^{1.5}) \times W_{\text{dynamic}}$$
+  $$
+  C_{\text{sfb}} = (60.0 + 100.0 \times D_{\text{sfb}}^{1.5}) \times W_{\text{dynamic}}
+  $$
 - **SFS (Same Finger Skipgram)**: 履歴内の1〜3文字放置同一指連打。減衰係数 $0.5^{\text{diff}-1}$ および寄与度乗数 $0.35$ を適用。
-  $$C_{\text{sfs}} = C_{\text{sfb\_equivalent}} \times 0.5^{\text{diff}-1} \times 0.35$$
+  $$
+  C_{\text{sfs}} = C_{\text{sfb\_equivalent}} \times 0.5^{\text{diff}-1} \times 0.35
+  $$
 - **Scissor (シザー Bigram)**: 隣接指による行またぎ。
-  $$C_{\text{scissor}} = \Delta Y \times 24.0 \times W_{\text{dynamic}}$$
+  $$
+  C_{\text{scissor}} = \Delta Y \times 24.0 \times W_{\text{dynamic}}
+  $$
 - **FSS (Full Scissor Skipgram)**: 履歴内の1〜3文字放置シザー。
-  $$C_{\text{fss}} = 24.0 \times W_{\text{dynamic}} \times 0.5^{\text{diff}-1}$$
+  $$
+  C_{\text{fss}} = 24.0 \times W_{\text{dynamic}} \times 0.5^{\text{diff}-1}
+  $$
 - **RowJump**: 同一手でのホーム段を経由しない直截行またぎ（上段 ↔ 下段）。
-  $$C_{\text{rowjump}} = 30.0$$
+  $$
+  C_{\text{rowjump}} = 30.0
+  $$
 - **LSS (Lateral Stretch Skipgram)**: 履歴内の横方向引き裂かれストレッチ。
-  $$C_{\text{lss}} = \max(0, \text{Dist} - \text{NeutralDist} - 1.2) \times 7.5 \times W_{\text{dynamic}} \times 0.5^{\text{diff}-1}$$
+  $$
+  C_{\text{lss}} = \max(0, \text{Dist} - \text{NeutralDist} - 1.2) \times 7.5 \times W_{\text{dynamic}} \times 0.5^{\text{diff}-1}
+  $$
 - **Redirect (慣性急ターン)**: 同一手連続3打鍵でのベクトル角度 $\theta$ の急反転（上限15.0）。
-  $$C_{\text{redirect}} = \min(15.0, \text{Dist}^2 \times (1 - \cos\theta) \times W_{\text{dynamic}} \times \text{Const (0.1)})$$
+  $$
+  C_{\text{redirect}} = \min(15.0, \text{Dist}^2 \times (1 - \cos\theta) \times W_{\text{dynamic}} \times \text{Const (0.1)})
+  $$
 
 ### 6-2. ボーナス・割引項目
 
@@ -231,22 +249,31 @@ $$P_{\text{tendon}} = \alpha \times (\max(0, \Delta Y - 0.5))^\beta$$
   #### 非対称性の明示（方向・左右手・指ペアの3次元非対称モデル）
 
   本モデルのロール評価は、物理キーボードの構造および解剖学的運動特性に基づき、以下の3つの非対称性を明確に評価・算出する：
-  1. **打鍵方向による非対称性 (Inward / Outward Directional Asymmetry)**:
-     - **内向き (Inward)**: 外側の指から内側の指へ向かう運動（小指 0 $\rightarrow$ 薬指 1 $\rightarrow$ 中指 2 $\rightarrow$ 人差し指 3）。解剖学的に手が自然に収縮する動作で最もスムーズ。
-       $$B_{\text{base}} = \max(0, 15.0 - 2.0 \times \text{Dist})$$
-     - **外向き (Outward)**: 内側の指から外側の指へ向かう運動（人差し指 3 $\rightarrow$ 中指 2 $\rightarrow$ 薬指 1 $\rightarrow$ 小指 0）。手が外側に開く運動であり、内向きより軽減量を抑える。
-       $$B_{\text{base}} = \max(0, 10.0 - 2.0 \times \text{Dist})$$
+  1. **打鍵方向とアンカー効果による非対称性 (Inward / Outward & Anchor Asymmetry)**:
+     - **内向き (Inward)**: 外側の指から内側の指へ向かう運動（小指 0 $\rightarrow$ 薬指 1 $\rightarrow$ 中指 2 $\rightarrow$ 人差し指 3）。薬指・小指を先に打鍵・固定して支点（アンカー）とし、屈曲優位な人差し指・中指側へ畳む動作と一致するため最もスムーズ。
+       $$
+       B_{\text{base}} = \max(0, 15.0 - 2.0 \times \text{Dist})
+       $$
+     - **外向き (Outward)**: 内側の指から外側の指へ向かう運動（人差し指 3 $\rightarrow$ 中指 2 $\rightarrow$ 薬指 1 $\rightarrow$ 小指 0）。内側から外側へ流して薬指で着地する順序は腱結合の引き合いがブレーキになりやすく、制御負荷が高いため軽減量を抑える。
+       $$
+       B_{\text{base}} = \max(0, 10.0 - 2.0 \times \text{Dist})
+       $$
 
-  2. **左右手および Row Stagger (物理配置) による非対称性 (Hardware & Hand Asymmetry)**:
-     ロウスタッガード配列の行ズレ（上段 $-0.25$ / 下段 $+0.50$）の非対称なキー配置により、左右の手で対応する斜め・段またぎアルペジオの組み合わせが非対称となる。
-     - **右手 (Right Hand)**:
-       - 隣接ロール: `jk`/`kj`, `kl`/`lk`, `l;`/`;l`, `ui`/`iu`, `io`/`oi`, `op`/`po`, `m,`/`,m`, `,.`/`.,`
-       - 段またぎ・斜めロール: `mk`/`km`, `ji`/`ij`
-       - 飛びロール: `lj`, `oj`, `;j` (2本飛び), `;i`
-     - **左手 (Left Hand)**:
-       - 隣接ロール: `as`/`sa`, `sd`/`ds`, `df`/`fd`, `qw`/`wq`, `we`/`ew`, `er`/`re`, `zx`/`xz`, `xc`/`cx`, `cv`/`vc`
-       - 段またぎ・斜めロール: `ef`/`fe`, `dv`/`vd`
-       - 飛びロール: `wf`, `ae`
+  2. **左右手および Row Stagger (物理配置) による非対称性（36種のアルペジオ4分類基準）**:
+     ロウスタッガード配列の行ズレ（上段 $-0.25$ / 下段 $+0.50$）の非対称なキー配置および指の生態特性に基づき、アルペジオとして成立する標準運指を以下の**36種（右手20種・左手16種）**の4分類として整理・評価する（双方向が成立するもののみ逆順を含む）。
+     - **同段・隣接指（ホーム段：4種）**:
+       - 右手: `jk`, `kj` / 左手: `fd`, `df`
+       - 段移動がなく薬指も絡まないため、両方向とも低負荷の基準群。
+     - **同段・非隣接指（指飛ばし：6種）**:
+       - 右手: `lj`, `;j`, `;k` / 左手: `sf`, `af`, `ad`
+       - 外側から内側へ巻き込む動きを基本とする（逆方向は小指・薬指の独立伸展が必要で負荷が高い）。特に `sf`, `lj` のように薬指・中指の連動を断ち切る制御が要る組は、同段・隣接指よりコストを割増しして評価する。
+     - **隣接指・斜め移動および上段連続（18種）**:
+       - 右手: `ij`, `ji`, `km`, `mk`, `oi`, `io`, `ui`, `iu`, `kn`, `nk`
+       - 左手: `re`, `er`, `ef`, `fe`, `we`, `ew`, `dv`, `vd`
+       - 指の長さの違いや行ズレに適合した斜め配置・内側下段の折り込み（`kn`, `nk`, `dv`, `vd`）と、伸展位置での上段同士の連続（`oi`, `io`, `ui`, `iu`, `re`, `er`, `we`, `ew`）を区別して評価する。
+     - **異段・非隣接指（複合移動：8種）**:
+       - 右手: `oj`, `ln`, `lm`, `;m`, `;i` / 左手: `wf`, `sv`, `ae`
+       - 薬指起点の異段・非隣接運指（`oj`, `wf`, `ln`, `lm`, `sv`）や小指起点の運指（`;m`, `;i`, `ae`）では、「薬指・小指アンカー→内側指」の流れを優先評価し、逆方向や小指の回内に伴う薬指の共収縮・跳躍による疲労とは明確に切り分けて扱う。
 
   3. **指ペア別難易度・軽減率の非対称性 (Finger Pair Weight Asymmetry $W_{\text{roll\_pair}}$)**:
      指の独立性と関節可動範囲に基づき、指ペアごとに軽減率ウェイト $W_{\text{roll\_pair}}$ を掛け合わせる。
@@ -259,18 +286,20 @@ $$P_{\text{tendon}} = \alpha \times (\max(0, \Delta Y - 0.5))^\beta$$
 
   #### 最終算術式と適用条件
   - **コンボ加速**: 3打鍵以上連続ロール時:
-    $$B_{\text{final}} = B_{\text{base}} \times W_{\text{roll\_pair}} \times 1.2^{\text{Combo}-1} \times 24.0$$
+    $$
+    B_{\text{final}} = B_{\text{base}} \times W_{\text{roll\_pair}} \times 1.2^{\text{Combo}-1} \times 24.0
+    $$
   - **除外条件**:
     - 手切り替え（異手遷移）＝対象外 ($0.0$)
     - 2段またぎロール（上段 ↔ 下段）＝対象外 ($0.0$)
     - 小指・薬指ペア (`{0, 1}`) の段またぎ＝対象外 ($0.0$)
   - **適用方法**:
-    $$\text{roll\_discount} = \min(C_{\text{move}}, P_{\text{roll}} + P_{\text{tenodesis}})$$
+    $$
+    \text{roll\_discount} = \min(C_{\text{move}}, P_{\text{roll}} + P_{\text{tenodesis}})
+    $$
     （内訳出力表示には $C_{\text{roll}} = -\text{roll\_discount}$ としてマイナス表示）
 
 - **Shortcut Bonus (合字ボーナス)**: `ligature_penalty_factor = 0.0`。多文字キー（合字）利用による打鍵回数の自動削減を通じ、`BaseOverhead` や移動コストのスキップとして自然な形でスコアに反映される。
-
----
 
 ## 7. 第5階層: Fatigue (疲労蓄積コスト)
 
@@ -278,15 +307,19 @@ $$P_{\text{tendon}} = \alpha \times (\max(0, \Delta Y - 0.5))^\beta$$
 
 1. **同一手の連続打鍵疲労 (HandFatigue)**:
    同一手の連続打鍵回数 $N_{\text{same}}$ ($N_{\text{same}} > 1$) に対するストロークコスト乗数：
-   $$\text{Multiplier} = 1.0 + 0.01 \times (N_{\text{same}} - 1)^{1.4}$$
+
+   $$
+   \text{Multiplier} = 1.0 + 0.01 \times (N_{\text{same}} - 1)^{1.4}
+   $$
+
    異手へ遷移した時点で $N_{\text{same}} = 1$ にリセットされる。コスト増分が $C_{\text{hand\_fatigue}}$ に独立計上される。
 
 2. **同一指の集中的使用疲労 (FingerFatigue)**:
    直近の打鍵履歴（**5ストローク以内**）における同指の使用回数 $N_{\text{finger\_burst}}$ に応じた同指酷使ペナルティ：
-   $$P_{\text{finger\_fatigue}} = (N_{\text{finger\_burst}})^{1.4} \times 5.0 \times W_{\text{dynamic}}$$
+   $$
+   P_{\text{finger\_fatigue}} = (N_{\text{finger\_burst}})^{1.4} \times 5.0 \times W_{\text{dynamic}}
+   $$
    特定の指（人差し指・中指等）に短期間で負荷が集中的に連用されることを強力にペナルティ化する。$C_{\text{finger\_fatigue}}$ に独立計上される。
-
----
 
 ## 8. 総合スコアおよび15要素の算術関係 (Total Cost & Score Calculation)
 
@@ -298,7 +331,7 @@ $$
 
 ※ $C_{\text{roll}}$ は移動軽減額のため負の値（$-\text{roll\_discount}$）を取り、$C_{\text{move}} + C_{\text{roll}}$ の和が正味の移動負担となる。
 
-最終的な**「総合スコア（Score）」**は、QWERTY配列の総コストを基準値（100.0）として相対的に算出される。
+最終的な「総合スコア（Score）」は、QWERTY配列の総コストを基準値（100.0）として相対的に算出される。
 
 $$
 \text{Score} = \left( \frac{\text{Layout Total Cost}}{\text{QWERTY Total Cost}} \right) \times 100
@@ -308,24 +341,24 @@ $$
 
 本モデルで使用されている各種基礎点、ペナルティ係数、および減衰パラメータの一覧です。これらの値は、生体力学的負荷（疲労、伸展、慣性など）を定量的にシミュレートするためのベースライン（`TypingProfile` のデフォルト値）として機能します。
 
-| パラメータ名                     | デフォルト値                                                       | 適用箇所・意味                                                                                                                                                               |
-| :------------------------------- | :----------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`hold_penalty`**               | `2.0`                                                              | **Hold Cost (静的疲労)**: Shiftやレイヤー等のモディファイアキーを押し続けたまま他指を稼働させた際に、1ストロークごとに加算される等尺性収縮ペナルティ。                       |
-| **`thumb_interference_penalty`** | `5.0`                                                              | **Thumb Coordination (親指協調)**: 親指を手のひら内側（C/Vキー下など）に深く折り込んだ状態で、他指（人差し指・中指）を伸ばして打鍵する際に生じる解剖学的な筋干渉ペナルティ。 |
-| **`base_cost_multiplier`**       | `40.0`                                                             | **Static Cost**: 指の静的な基本配置コスト（指の強さ `finger_dynamic_weights` に乗算されるベース係数）。                                                                      |
-| **`base_overhead`**              | `5.0`                                                              | **Static Cost**: 1ストロークごとの基本オーバーヘッド（合字などにより打鍵数が減るとこの分が節約される）。                                                                     |
-| **`sfb_base_penalty`**           | `60.0`                                                             | **Sequence**: 同一指連続打鍵（SFB）の基礎ペナルティ（元30.0から2倍）。                                                                                                       |
-| **`sfb_dist_multiplier`**        | `100.0`                                                            | **Sequence**: SFB発生時、キー間の移動距離の1.5乗に乗算される係数（元50.0から2倍）。                                                                                          |
-| **`sfs_multiplier`**             | `0.35`                                                             | **Sequence**: 同一指スキップグラム（SFS）のスコア寄与度乗数（現在の0.7から50%に半減 = 35%）。                                                                                |
-| **`scissor_penalty`**            | `24.0`                                                             | **Sequence**: 行またぎ（Scissor）およびその派生（FSS）における距離・段差あたりのペナルティ係数。                                                                             |
-| **`row_jump_penalty`**           | `30.0`                                                             | **Sequence**: 同一手でホーム段を経由せずに上段↔下段を直接行き来する直截行またぎに対するペナルティ。                                                                          |
-| **`redirect_multiplier`**        | `0.1`                                                              | **Sequence**: 慣性急ターン（Redirect）における角度・距離に乗算される係数 (`Const`)。                                                                                         |
-| **`redirect_max_clamp`**         | `15.0`                                                             | **Sequence**: 慣性急ターン（Redirect）ペナルティの上限値。                                                                                                                   |
-| **`roll_inward_base`**           | `15.0`                                                             | **Roll**: 内向きアルペジオにおけるロールボーナス（Move割引）の基礎値。                                                                                                       |
-| **`roll_outward_base`**          | `10.0`                                                             | **Roll**: 外向きアルペジオにおけるロールボーナス（Move割引）の基礎値。                                                                                                       |
-| **`roll_dist_decay`**            | `2.0`                                                              | **Roll**: キー間距離が広がるごとにロールボーナスから減衰される係数。                                                                                                         |
-| **`roll_pair_weights`**          | `{2,3}:1.4, {1,3}:1.1, {1,2}:1.0, {0,3}:0.9, {0,2}:0.8, {0,1}:0.7` | **Roll**: 指ペアごとのロール容易度軽減ウェイト（人差し・中 1.4, 薬・人 1.1, 薬・中 1.0, 小・人 0.9, 小・中 0.8, 小・薬 0.7）。                                               |
-| **`hand_split_multiplier`**      | `2.0`                                                              | **Sequence**: 同一手の重心（COM）から外れた過度な指の広がり（HandSplit / LSS）に対するペナルティ乗数。                                                                       |
-| **`flexion_penalty`**            | `8.0`                                                              | **Static**: 中指・薬指の下段（Row 2）打鍵時に人差し指が上段（Row 0）に拘束されるような、極端な屈曲・伸展状態に対するペナルティ。                                             |
-| **`tendon_threshold`**           | `0.5`                                                              | **Sequence**: 腱の連動干渉（Tendon）が発生するY座標差の閾値。                                                                                                                |
-| **`ema_alpha_fast` / `slow`**    | `0.55` / `0.25`                                                    | **動的重心追従**: 手の重心（COM）位置を時間経過とともに更新するための指数移動平均の平滑化係数（短距離/長距離移動時）。                                                       |
+| パラメータ名                     | デフォルト値                                                       | 適用箇所・意味                                                                                                                                                                                                                                        |
+| :------------------------------- | :----------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`hold_penalty`**               | `2.0`                                                              | **Hold Cost (静的疲労)**: Shiftやレイヤー等のモディファイアキーを押し続けたまま他指を稼働させた際に、1ストロークごとに加算される等尺性収縮ペナルティ（※SandSによる親指シフトの追加コスト（基本ストローク・親指打鍵コスト）は半減係数 `0.5` を適用）。 |
+| **`thumb_interference_penalty`** | `5.0`                                                              | **Thumb Coordination (親指協調)**: 親指を手のひら内側（C/Vキー下など）に深く折り込んだ状態で、他指（人差し指・中指）を伸ばして打鍵する際に生じる解剖学的な筋干渉ペナルティ。                                                                          |
+| **`base_cost_multiplier`**       | `40.0`                                                             | **Static Cost**: 指の静的な基本配置コスト（指の強さ `finger_dynamic_weights` に乗算されるベース係数）。                                                                                                                                               |
+| **`base_overhead`**              | `5.0`                                                              | **Static Cost**: 1ストロークごとの基本オーバーヘッド（合字などにより打鍵数が減るとこの分が節約される）。                                                                                                                                              |
+| **`sfb_base_penalty`**           | `60.0`                                                             | **Sequence**: 同一指連続打鍵（SFB）の基礎ペナルティ（元30.0から2倍）。                                                                                                                                                                                |
+| **`sfb_dist_multiplier`**        | `100.0`                                                            | **Sequence**: SFB発生時、キー間の移動距離の1.5乗に乗算される係数（元50.0から2倍）。                                                                                                                                                                   |
+| **`sfs_multiplier`**             | `0.35`                                                             | **Sequence**: 同一指スキップグラム（SFS）のスコア寄与度乗数（現在の0.7から50%に半減 = 35%）。                                                                                                                                                         |
+| **`scissor_penalty`**            | `24.0`                                                             | **Sequence**: 行またぎ（Scissor）およびその派生（FSS）における距離・段差あたりのペナルティ係数。                                                                                                                                                      |
+| **`row_jump_penalty`**           | `30.0`                                                             | **Sequence**: 同一手でホーム段を経由せずに上段↔下段を直接行き来する直截行またぎに対するペナルティ。                                                                                                                                                   |
+| **`redirect_multiplier`**        | `0.1`                                                              | **Sequence**: 慣性急ターン（Redirect）における角度・距離に乗算される係数 (`Const`)。                                                                                                                                                                  |
+| **`redirect_max_clamp`**         | `15.0`                                                             | **Sequence**: 慣性急ターン（Redirect）ペナルティの上限値。                                                                                                                                                                                            |
+| **`roll_inward_base`**           | `15.0`                                                             | **Roll**: 内向きアルペジオにおけるロールボーナス（Move割引）の基礎値。                                                                                                                                                                                |
+| **`roll_outward_base`**          | `10.0`                                                             | **Roll**: 外向きアルペジオにおけるロールボーナス（Move割引）の基礎値。                                                                                                                                                                                |
+| **`roll_dist_decay`**            | `2.0`                                                              | **Roll**: キー間距離が広がるごとにロールボーナスから減衰される係数。                                                                                                                                                                                  |
+| **`roll_pair_weights`**          | `{2,3}:1.4, {1,3}:1.1, {1,2}:1.0, {0,3}:0.9, {0,2}:0.8, {0,1}:0.7` | **Roll**: 指ペアごとのロール容易度軽減ウェイト（人差し・中 1.4, 薬・人 1.1, 薬・中 1.0, 小・人 0.9, 小・中 0.8, 小・薬 0.7）。                                                                                                                        |
+| **`hand_split_multiplier`**      | `2.0`                                                              | **Sequence**: 同一手の重心（COM）から外れた過度な指の広がり（HandSplit / LSS）に対するペナルティ乗数。                                                                                                                                                |
+| **`flexion_penalty`**            | `8.0`                                                              | **Static**: 中指・薬指の下段（Row 2）打鍵時に人差し指が上段（Row 0）に拘束されるような、極端な屈曲・伸展状態に対するペナルティ。                                                                                                                      |
+| **`tendon_threshold`**           | `0.5`                                                              | **Sequence**: 腱の連動干渉（Tendon）が発生するY座標差の閾値。                                                                                                                                                                                         |
+| **`ema_alpha_fast` / `slow`**    | `0.55` / `0.25`                                                    | **動的重心追従**: 手の重心（COM）位置を時間経過とともに更新するための指数移動平均の平滑化係数（短距離/長距離移動時）。                                                                                                                                |
