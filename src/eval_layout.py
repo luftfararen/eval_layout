@@ -374,23 +374,22 @@ class CalibrationProfile:
     ring_landing_outward_mult: float = 0.80
     # 異段・非隣接ロール（小指・薬指起点）の共収縮ペナルティ（Tendon へ計上）
     skip_roll_co_contraction_penalty: float = 3.0
-    # 同段・非隣接（指飛ばし: sf, lj, ;j, ;k, af, ad 等）の連動抑制コスト割増係数
+    # 同段・非隣接（指飛ばし: sf, lj, ;j, af 等）の連動抑制コスト割増係数（割引抑制）
     skip_same_row_coupling_mult: float = 1.15
-    # 36種アルペジオ基準テーブル（右手20種・左手16種、4分類準拠）
-    arpeggio_36_pairs: Dict[int, set] = field(
+    # 34種アルペジオ基準テーブル（右手19種・左手15種、4分類準拠）
+    arpeggio_34_pairs: Dict[int, set] = field(
         default_factory=lambda: {
-            0: {  # 右手 (20種)
-                ("j", "k"), ("k", "j"), ("i", "j"), ("j", "i"),
-                ("l", "j"), (";", "j"), (";", "k"), ("o", "j"),
-                ("k", "m"), ("m", "k"), ("o", "i"), ("i", "o"),
-                ("u", "i"), ("i", "u"), ("k", "n"), ("n", "k"),
-                ("l", "n"), ("l", "m"), (";", "m"), (";", "i"),
+            0: {  # 右手 (19種)
+                ("j", "k"), ("k", "j"), ("l", "k"), ("o", "i"), ("i", "o"), ("u", "i"), ("i", "u"),
+                ("i", "j"), ("j", "i"), ("k", "m"), ("m", "k"), ("k", "n"), ("n", "k"),
+                ("o", "j"), ("l", "m"), (";", "m"), (";", "i"),
+                ("l", "j"), (";", "j"),
             },
-            1: {  # 左手 (16種)
-                ("r", "e"), ("e", "r"), ("f", "d"), ("d", "f"),
-                ("e", "f"), ("f", "e"), ("s", "f"), ("w", "f"),
-                ("w", "e"), ("e", "w"), ("a", "f"), ("a", "d"),
-                ("d", "v"), ("v", "d"), ("s", "v"), ("a", "e"),
+            1: {  # 左手 (15種)
+                ("f", "d"), ("d", "f"), ("s", "d"), ("r", "e"), ("e", "r"), ("w", "e"), ("e", "w"),
+                ("e", "f"), ("f", "e"), ("d", "v"), ("v", "d"),
+                ("w", "f"), ("a", "e"),
+                ("s", "f"), ("a", "f"),
             },
         }
     )
@@ -1510,6 +1509,18 @@ class TypingCostCalculator:
                                                     f"  -> Skip-Roll Co-contraction Penalty (+{co_pen})"
                                                 )
 
+                                        # --- v0.92 追加: 同段・非隣接（指飛ばし）の連動抑制（割引抑制） ---
+                                        if (
+                                            p_roll > 0.0
+                                            and f_diff >= 2
+                                            and cur_row == cand_row
+                                        ):
+                                            p_roll /= self.profile.skip_same_row_coupling_mult
+                                            if self.verbose:
+                                                step_logs.append(
+                                                    f"  -> Same-Row Skip Coupling Attenuation (/ {self.profile.skip_same_row_coupling_mult})"
+                                                )
+
                                         # Multi-Roll Acceleration (Combo)
                                         if p_roll > 0.0 and len(node.history) >= 2:
                                             roll_combo = 1
@@ -2053,11 +2064,15 @@ def calc(japanese):
                             "jwrmf;lexxnstkg[nn][i,inn]aouzpd[h,v]b[-,i-]y,./",
                         ),
                         (
+                            "seoto",
+                            "pzhf^^[yo]ow[ya]dsntgla[i,nn][u,-]ebrmk^y,[yu].v",
+                        ),
+                        (
                             "tsumugi2",
                             "jwrmf;le,xnstkg[nn][i,inn]aouzpd[h,v]b[-,i-]yx./",
                         ),
                         (
-                            "tsumugi3",
+                            "xxx",
                             "jwrmf;uyoxnstkg[nn][a,ann]iuozpd[h,v]b[-,a-]e,./",
                         ),
                         # (

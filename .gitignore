@@ -2,3 +2,4 @@ data
 src/eval_layout.py.bak
 src/*.bak
 src/__pycache__/*
+*.bak
